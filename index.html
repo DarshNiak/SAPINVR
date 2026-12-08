@@ -35,7 +35,7 @@
 </head>
 <body>
 <div id="hud">
-  <h1>SAP ABAP · Mixed Reality Lab</h1>
+  <h1>SAP ABAP · Mixed Reality Lab <small style="font-size:12px;opacity:.7">v4</small></h1>
   <p>Learn ABAP basics with your hands: grab Dictionary objects and code blocks floating in your room and snap them into place.
      Built for Meta Quest 3 / 3S / Pro passthrough (controllers or hand tracking).<br>
      <b>Desktop preview:</b> drag blocks with the mouse (scroll while dragging = push/pull), drag empty space to orbit, ← → to switch lessons.</p>
@@ -614,7 +614,7 @@ function onGrabStart(s, via) {
     if (o) { grab(s, o, s.isHand ? s.anchor : s.grip, via); return; }
   }
   aim(s.ctrl); const hit = pick(); if (!hit) return;
-  if (hit.obj.userData.clickable) { if (via === 'select') { pressButton(hit.obj); haptic(s, 0.3, 20); } return; }
+  if (hit.obj.userData.clickable) { pressButton(hit.obj); haptic(s, 0.3, 20); return; }
   grab(s, hit.obj, s.ctrl, via);
 }
 function onGrabEnd(s, via) { if (s.held && s.via === via) release(s); }
@@ -762,7 +762,7 @@ function drawPanel(ctx, W, H) {
   ctx.strokeStyle = bd; ctx.lineWidth = 4; ctx.stroke();
   ctx.textBaseline = 'alphabetic';
   let y = 78;
-  spacing(ctx, '5px'); ctx.font = `700 22px ${FONT}`; ctx.fillStyle = '#a5b4fc'; ctx.fillText('SAP ABAP · MIXED REALITY LAB', pad, y); spacing(ctx, '0px');
+  spacing(ctx, '5px'); ctx.font = `700 22px ${FONT}`; ctx.fillStyle = '#a5b4fc'; ctx.fillText('SAP ABAP · MIXED REALITY LAB · v4', pad, y); spacing(ctx, '0px');
   sib.forEach((x, i) => {
     ctx.beginPath(); ctx.arc(W - pad - (sib.length - 1 - i) * 30, y - 8, i === part ? 10 : 7, 0, Math.PI * 2);
     ctx.fillStyle = doneSet.has(lessons.indexOf(x)) ? '#34d399' : (i === part ? ac : 'rgba(148,163,184,0.35)'); ctx.fill();
@@ -874,7 +874,10 @@ function nextLabel(i) {
 }
 function onNext() {
   const L = lessons[UI.idx];
-  if (L.topic < 0) { goTo(lessons.indexOf(lessonsOf(selectedTopic ?? 0)[0])); return; }
+  if (L.topic < 0) {
+    if (selectedTopic == null) { setStatus('⚠ Tap a branch card first (aim + trigger, grip or pinch), then press Start.', 'warn'); sfx('error'); return; }
+    goTo(lessons.indexOf(lessonsOf(selectedTopic)[0])); return;
+  }
   if (UI.idx === lessons.length - 1) { goTo(0); return; }
   goTo(UI.idx + 1);
 }
@@ -956,6 +959,10 @@ function buildMindMap(L) {
     nextBtn.userData.pulse = true;
     setStatus(`Selected: ${b.t} · ${ls.length} hands-on tutorial${ls.length > 1 ? 's' : ''}`, 'good');
     if (fx) burst(cards[i].getWorldPosition(new V()), b.hex, 40, 0.4);
+    startBtn.userData.setLabel(`▶  Start ${b.t}`);
+    startBtn.userData.css = b.col; startBtn.userData.redrawFace();
+    startBtn.position.copy(cards[i].position).add(new V(0, -0.098, 0.012)); startBtn.userData.by = startBtn.position.y;
+    startBtn.rotation.y = cards[i].rotation.y; startBtn.visible = true; startBtn.userData.disabled = false; startBtn.userData.pulse = true;
   };
   B.forEach((b, i) => {
     const a = angles[i] * Math.PI / 180;
@@ -984,6 +991,8 @@ function buildMindMap(L) {
     Object.assign(card.userData, { clickable: true, w: 0.23, h: 0.125, hoverT: 0, pressT: 0, cool: 0, by: p.y, onClick: () => select(i, true) });
     lessonClickables.push(card); cards.push(card);
   });
+  const startBtn = makeButton('▶  Start', 0.2, 0.05, () => { if (selectedTopic != null) goTo(lessons.indexOf(lessonsOf(selectedTopic)[0])); }, { css: '#34d399' });
+  startBtn.visible = false; startBtn.userData.disabled = true; G.add(startBtn); lessonClickables.push(startBtn);
   if (selectedTopic != null) select(selectedTopic, false);
   L.update = (dt, t) => {
     rings.forEach((r, i) => { r.rotation.z += dt * (0.4 + i * 0.25); r.rotation.x += dt * 0.15 * (i - 1); });
