@@ -1,0 +1,1279 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<title>ABAP MR Lab</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;600;700&display=swap" rel="stylesheet">
+<style>
+  html,body{margin:0;height:100%;background:#050814;overflow:hidden;font-family:Inter,system-ui,sans-serif;color:#e2e8f0}
+  canvas{display:block;touch-action:none}
+  #hud{position:fixed;left:16px;bottom:16px;max-width:430px;padding:18px 20px;border-radius:18px;
+       background:rgba(15,23,42,.74);backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);
+       border:1px solid rgba(129,140,248,.35);box-shadow:0 20px 60px rgba(0,0,0,.45)}
+  #hud h1{margin:0 0 4px;font-size:20px;font-weight:800;background:linear-gradient(90deg,#a5b4fc,#22d3ee);
+          -webkit-background-clip:text;background-clip:text;color:transparent}
+  #hud p{margin:6px 0 12px;font-size:13px;line-height:1.55;color:#94a3b8}
+  .row{display:flex;gap:8px;flex-wrap:wrap}
+  button.xr{appearance:none;border:0;border-radius:12px;padding:12px 18px;font:700 14px Inter,system-ui;color:#0b1020;
+            background:linear-gradient(90deg,#818cf8,#22d3ee);cursor:pointer;box-shadow:0 6px 24px rgba(99,102,241,.35)}
+  button.xr.alt{background:rgba(255,255,255,.08);color:#e2e8f0;border:1px solid rgba(255,255,255,.16);box-shadow:none}
+  button.xr:disabled{opacity:.35;cursor:not-allowed}
+  #msg{font-size:12px;color:#fbbf24;margin-top:10px;line-height:1.45}
+  @media (max-width:520px){#hud{right:16px;max-width:none}}
+</style>
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+  }
+}
+</script>
+</head>
+<body>
+<div id="hud">
+  <h1>SAP ABAP · Mixed Reality Lab</h1>
+  <p>Learn ABAP basics with your hands: grab Dictionary objects and code blocks floating in your room and snap them into place.
+     Built for Meta Quest 3 / 3S / Pro passthrough (controllers or hand tracking).<br>
+     <b>Desktop preview:</b> drag blocks with the mouse (scroll while dragging = push/pull), drag empty space to orbit, ← → to switch lessons.</p>
+  <div class="row">
+    <button id="btnAR" class="xr" disabled>Enter Mixed Reality</button>
+    <button id="btnVR" class="xr alt" hidden>Enter VR</button>
+  </div>
+  <div id="msg"></div>
+</div>
+
+<script type="module">
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
+import { XRControllerModelFactory } from 'three/addons/webxr/XRControllerModelFactory.js';
+
+/* ---------------------------------------------------------------
+   Fonts must be ready before canvases are painted
+---------------------------------------------------------------- */
+try {
+  await Promise.race([
+    Promise.all(['400 32px Inter','600 32px Inter','800 32px Inter','600 32px "JetBrains Mono"','700 32px "JetBrains Mono"'].map(f => document.fonts.load(f))),
+    new Promise(r => setTimeout(r, 3000))
+  ]);
+} catch (e) {}
+
+const V = THREE.Vector3;
+const FONT = '"Inter","Segoe UI",Roboto,system-ui,sans-serif';
+const MONO = '"JetBrains Mono","Cascadia Code",Consolas,monospace';
+const C = {
+  domain: { hex: 0xf59e0b, css: '#fbbf24', tag: 'DOMAIN' },
+  de:     { hex: 0x06b6d4, css: '#22d3ee', tag: 'DATA ELEMENT' },
+  table:  { hex: 0x8b5cf6, css: '#a78bfa', tag: 'TABLE' },
+  code:   { hex: 0xec4899, css: '#f472b6', tag: 'ABAP' },
+  itab:   { hex: 0x10b981, css: '#34d399', tag: 'INTERNAL TABLE' },
+};
+const GREEN = new THREE.Color(0x34d399), AMBER = new THREE.Color(0xfbbf24), RED = new THREE.Color(0xf43f5e);
+const SNAP = 0.12;
+
+/* ---------------------------------------------------------------
+   Renderer / scene
+---------------------------------------------------------------- */
+const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.setSize(innerWidth, innerHeight);
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.05;
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.xr.enabled = true;
+renderer.xr.setReferenceSpaceType('local-floor');
+renderer.setClearColor(0x000000, 0);
+document.body.appendChild(renderer.domElement);
+const MAX_ANISO = renderer.capabilities.getMaxAnisotropy();
+
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(60, innerWidth / innerHeight, 0.01, 50);
+camera.position.set(0.05, 1.5, 0.55);
+
+const pmrem = new THREE.PMREMGenerator(renderer);
+scene.environment = pmrem.fromScene(new RoomEnvironment(renderer), 0.04).texture;
+
+const bgTex = (() => {
+  const c = makeCanvas(16, 512), g = c.getContext('2d');
+  const gr = g.createLinearGradient(0, 0, 0, 512);
+  gr.addColorStop(0, '#0b1030'); gr.addColorStop(0.55, '#121a3d'); gr.addColorStop(1, '#05060f');
+  g.fillStyle = gr; g.fillRect(0, 0, 16, 512);
+  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; return t;
+})();
+scene.background = bgTex;
+
+const glowTex = (() => {
+  const c = makeCanvas(128, 128), g = c.getContext('2d');
+  const gr = g.createRadialGradient(64, 64, 0, 64, 64, 64);
+  gr.addColorStop(0, 'rgba(255,255,255,1)'); gr.addColorStop(0.25, 'rgba(255,255,255,0.55)');
+  gr.addColorStop(1, 'rgba(255,255,255,0)');
+  g.fillStyle = gr; g.fillRect(0, 0, 128, 128);
+  const t = new THREE.CanvasTexture(c); t.userData.shared = true; return t;
+})();
+
+scene.add(new THREE.HemisphereLight(0xdfe8ff, 0x2a2438, 0.65));
+
+const world = new THREE.Group();
+world.position.set(0, 0, -0.9);
+scene.add(world);
+
+const sun = new THREE.DirectionalLight(0xffffff, 1.7);
+sun.position.set(0.7, 2.8, 1.4);
+sun.target.position.set(0.2, 1.1, -0.1);
+sun.castShadow = true;
+sun.shadow.mapSize.set(1024, 1024);
+Object.assign(sun.shadow.camera, { left: -1.3, right: 1.3, top: 1.3, bottom: -1.3, near: 0.3, far: 6 });
+sun.shadow.bias = -0.0004; sun.shadow.radius = 4;
+world.add(sun, sun.target);
+
+const shadowCatcher = new THREE.Mesh(new THREE.PlaneGeometry(10, 10), new THREE.ShadowMaterial({ opacity: 0.28 }));
+shadowCatcher.rotation.x = -Math.PI / 2; shadowCatcher.position.y = 0.001; shadowCatcher.receiveShadow = true;
+scene.add(shadowCatcher);
+
+const desktopOnly = new THREE.Group(); scene.add(desktopOnly);
+{
+  const grid = new THREE.GridHelper(8, 40, 0x3b4470, 0x1c2340);
+  grid.material.transparent = true; grid.material.opacity = 0.45; desktopOnly.add(grid);
+  const disc = new THREE.Mesh(new THREE.CircleGeometry(1.6, 64),
+    new THREE.MeshBasicMaterial({ map: glowTex, color: 0x4f46e5, transparent: true, opacity: 0.35, depthWrite: false, blending: THREE.AdditiveBlending }));
+  disc.rotation.x = -Math.PI / 2; disc.position.set(0.2, 0.002, -0.9); desktopOnly.add(disc);
+}
+
+/* ---------------------------------------------------------------
+   Canvas / text helpers
+---------------------------------------------------------------- */
+function makeCanvas(w, h) { const c = document.createElement('canvas'); c.width = w; c.height = h; return c; }
+function rr(ctx, x, y, w, h, r) {
+  r = Math.min(r, w / 2, h / 2);
+  ctx.beginPath(); ctx.moveTo(x + r, y);
+  ctx.arcTo(x + w, y, x + w, y + h, r); ctx.arcTo(x + w, y + h, x, y + h, r);
+  ctx.arcTo(x, y + h, x, y, r); ctx.arcTo(x, y, x + w, y, r); ctx.closePath();
+}
+function spacing(ctx, v) { if ('letterSpacing' in ctx) ctx.letterSpacing = v; }
+function fitFont(ctx, text, weight, size, family, maxW, min = 10) {
+  let s = Math.round(size);
+  for (;;) { ctx.font = `${weight} ${s}px ${family}`; if (ctx.measureText(text).width <= maxW || s <= min) break; s--; }
+  return s;
+}
+function wrapLines(ctx, text, maxW) {
+  const out = [];
+  for (const para of String(text).split('\n')) {
+    let line = '';
+    for (const w of para.split(' ')) {
+      const test = line ? line + ' ' + w : w;
+      if (ctx.measureText(test).width > maxW && line) { out.push(line); line = w; } else line = test;
+    }
+    out.push(line);
+  }
+  return out;
+}
+function textPlane(wm, hm, draw, ppm = 2200) {
+  const W = Math.round(wm * ppm), H = Math.round(hm * ppm);
+  const canvas = makeCanvas(W, H), ctx = canvas.getContext('2d');
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace; tex.anisotropy = MAX_ANISO;
+  const mat = new THREE.MeshBasicMaterial({ map: tex, transparent: true, depthWrite: false, toneMapped: false });
+  const mesh = new THREE.Mesh(new THREE.PlaneGeometry(wm, hm), mat);
+  mesh.renderOrder = 2;
+  mesh.userData.redraw = (fn = draw) => { ctx.clearRect(0, 0, W, H); ctx.textAlign = 'left'; fn(ctx, W, H); tex.needsUpdate = true; };
+  mesh.userData.redraw(draw);
+  return mesh;
+}
+const KW = new Set(['REPORT','DATA','TYPE','TABLE','OF','SELECT','FROM','INTO','LOOP','AT','ENDLOOP','WRITE','IF','IS','NOT','INITIAL','ENDIF','TYPES']);
+function drawCode(ctx, text, x, y, size) {
+  ctx.font = `600 ${size}px ${MONO}`;
+  const parts = text.split(/('[^']*'|\s+|[.,:\/*=@])/).filter(p => p);
+  let cx = x;
+  for (const p of parts) {
+    let col = '#e2e8f0';
+    if (p.startsWith("'")) col = '#fcd34d';
+    else if (/^[A-Z]+$/.test(p) && KW.has(p)) col = '#c4b5fd';
+    else if (/^[.,:\/*=@]$/.test(p)) col = '#94a3b8';
+    else if (/^[a-z]/.test(p)) col = '#7dd3fc';
+    ctx.fillStyle = col; ctx.fillText(p, cx, y); cx += ctx.measureText(p).width;
+  }
+}
+function faceBg(ctx, W, H, css) {
+  const p = H * 0.06;
+  rr(ctx, p, p, W - 2 * p, H - 2 * p, H * 0.16);
+  const g = ctx.createLinearGradient(0, 0, 0, H);
+  g.addColorStop(0, 'rgba(15,23,42,0.88)'); g.addColorStop(1, 'rgba(2,6,23,0.95)');
+  ctx.fillStyle = g; ctx.fill();
+  ctx.lineWidth = Math.max(2, H * 0.02); ctx.strokeStyle = css; ctx.stroke();
+  return p;
+}
+function drawBlockFace(ctx, W, H, tag, title, sub, css) {
+  const p = faceBg(ctx, W, H, css), x = p + H * 0.12, mw = W - 2 * x;
+  ctx.textBaseline = 'middle';
+  spacing(ctx, `${Math.round(H * 0.012)}px`);
+  ctx.font = `800 ${Math.round(H * 0.12)}px ${FONT}`; ctx.fillStyle = css; ctx.fillText(tag, x, p + H * 0.16);
+  spacing(ctx, '0px');
+  fitFont(ctx, title, 800, H * 0.29, FONT, mw); ctx.fillStyle = '#fff'; ctx.fillText(title, x, H * 0.52);
+  if (sub) { fitFont(ctx, sub, 600, H * 0.14, FONT, mw); ctx.fillStyle = '#94a3b8'; ctx.fillText(sub, x, H * 0.79); }
+}
+function drawCodeFace(ctx, W, H, tag, text, css) {
+  const p = faceBg(ctx, W, H, css);
+  ctx.textBaseline = 'middle';
+  ctx.font = `800 ${Math.round(H * 0.26)}px ${FONT}`;
+  const tw = ctx.measureText(tag).width, ph = H * 0.48, pw = tw + H * 0.4, px = p + H * 0.2, py = H / 2 - ph / 2;
+  rr(ctx, px, py, pw, ph, ph / 2); ctx.fillStyle = css; ctx.fill();
+  ctx.fillStyle = '#0b1020'; ctx.fillText(tag, px + H * 0.2, H / 2 + 1);
+  const x0 = px + pw + H * 0.25, maxW = W - x0 - p - H * 0.15;
+  const s = fitFont(ctx, text, 600, H * 0.42, MONO, maxW);
+  drawCode(ctx, text, x0, H / 2 + 1, s);
+}
+
+/* ---------------------------------------------------------------
+   Geometry / object factories
+---------------------------------------------------------------- */
+function rbox(w, h, d, r, seg = 4) {
+  r = Math.max(0.0005, Math.min(r, Math.min(w, h, d) / 2 - 0.0002));
+  return new RoundedBoxGeometry(w, h, d, seg, r);
+}
+function glassCard(w, h, accent = 0x818cf8, d = 0.02, opacity = 0.8) {
+  const g = new THREE.Group();
+  const back = new THREE.Mesh(rbox(w, h, d, 0.0095), new THREE.MeshPhysicalMaterial({
+    color: 0x0b1226, metalness: 0.15, roughness: 0.2, clearcoat: 1, clearcoatRoughness: 0.08,
+    transparent: true, opacity, emissive: accent, emissiveIntensity: 0.05 }));
+  back.castShadow = true; back.receiveShadow = true; g.add(back);
+  const strip = new THREE.Mesh(rbox(w * 0.9, 0.005, 0.005, 0.002, 2), new THREE.MeshBasicMaterial({ color: accent, toneMapped: false }));
+  strip.position.set(0, h / 2 + 0.001, d / 2 - 0.002); g.add(strip);
+  g.userData.back = back; g.userData.body = back; g.userData.baseEm = 0.05;
+  return g;
+}
+function makeBlock({ kind, title, sub = '', key = title, w = 0.17, h = 0.066, d = 0.024, code = false, tag }) {
+  const col = C[kind], g = new THREE.Group();
+  const geo = rbox(w, h, d, Math.min(0.012, h * 0.3));
+  const body = new THREE.Mesh(geo, new THREE.MeshPhysicalMaterial({
+    color: col.hex, metalness: 0.1, roughness: 0.3, clearcoat: 1, clearcoatRoughness: 0.12, emissive: col.hex, emissiveIntensity: 0.12 }));
+  body.castShadow = true; g.add(body);
+  const halo = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ color: col.hex, transparent: true, opacity: 0, side: THREE.BackSide,
+    blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false }));
+  halo.scale.set((w + 0.014) / w, (h + 0.014) / h, (d + 0.014) / d); g.add(halo);
+  const tg = tag || col.tag;
+  const draw = code ? (ctx, W, H) => drawCodeFace(ctx, W, H, tg, title, col.css) : (ctx, W, H) => drawBlockFace(ctx, W, H, tg, title, sub, col.css);
+  const face = textPlane(w - 0.004, h - 0.004, draw, 2600); face.position.z = d / 2 + 0.0006; g.add(face);
+  const back = new THREE.Mesh(face.geometry, face.material); back.rotation.y = Math.PI; back.position.z = -d / 2 - 0.0006; back.renderOrder = 2; g.add(back);
+  Object.assign(g.userData, { grabbable: true, key, kind, title, sub, w, h, d, body, halo, face, hoverT: 0, errT: 0, pulse: 0,
+    locked: false, floating: false, fk: 0, phase: Math.random() * 6.28, baseCol: new THREE.Color(col.hex) });
+  return g;
+}
+function addGrabbable(G, b, pos, tilt = -0.38) {
+  b.position.copy(pos); b.rotation.set(tilt, 0, 0);
+  b.userData.home = pos.clone(); b.userData.homeQ = b.quaternion.clone(); b.userData.floating = true;
+  G.add(b); grabbables.push(b); return b;
+}
+function drawSlot(ctx, W, H, label) {
+  const lw = Math.max(3, H * 0.04);
+  rr(ctx, lw, lw, W - 2 * lw, H - 2 * lw, H * 0.18);
+  ctx.fillStyle = 'rgba(255,255,255,0.07)'; ctx.fill();
+  ctx.setLineDash([H * 0.12, H * 0.08]); ctx.lineWidth = lw; ctx.strokeStyle = '#ffffff'; ctx.stroke(); ctx.setLineDash([]);
+  ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  fitFont(ctx, label, 600, H * 0.3, FONT, W * 0.85); ctx.fillStyle = 'rgba(255,255,255,0.85)'; ctx.fillText(label, W / 2, H / 2 + 1);
+  ctx.textAlign = 'left';
+}
+function makeSlot({ w, h, accepts, label, idle = '#e2e8f0' }) {
+  const g = new THREE.Group();
+  const plane = textPlane(w, h, (ctx, W, H) => drawSlot(ctx, W, H, label), 2200);
+  plane.material.color.set(idle); g.add(plane);
+  g.userData = { slot: true, accepts, filled: false, plane, idleColor: new THREE.Color(idle), errT: 0, phase: Math.random() * 6 };
+  slots.push(g); return g;
+}
+function caption(G, text, css, pos, w = 0.7, tilt = 0) {
+  const m = textPlane(w, 0.042, (ctx, W, H) => {
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    const s = fitFont(ctx, text, 700, H * 0.46, FONT, W * 0.92);
+    const tw = ctx.measureText(text).width;
+    rr(ctx, W / 2 - tw / 2 - H * 0.45, H * 0.1, tw + H * 0.9, H * 0.8, H * 0.4);
+    ctx.fillStyle = 'rgba(2,6,23,0.55)'; ctx.fill(); ctx.strokeStyle = css + '88'; ctx.lineWidth = 2; ctx.stroke();
+    ctx.fillStyle = css; ctx.fillText(text, W / 2, H / 2 + 1);
+  }, 2200);
+  m.position.copy(pos); m.rotation.x = tilt; G.add(m); return m;
+}
+function drawBtn(ctx, W, H, label, css, disabled) {
+  rr(ctx, 3, 3, W - 6, H - 6, H * 0.3);
+  const g = ctx.createLinearGradient(0, 0, 0, H);
+  g.addColorStop(0, 'rgba(255,255,255,0.12)'); g.addColorStop(1, 'rgba(255,255,255,0.02)');
+  ctx.fillStyle = g; ctx.fill();
+  ctx.globalAlpha = disabled ? 0.3 : 1;
+  ctx.lineWidth = H * 0.045; ctx.strokeStyle = css; ctx.stroke();
+  ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  fitFont(ctx, label, 700, H * 0.36, FONT, W * 0.88); ctx.fillStyle = '#fff'; ctx.fillText(label, W / 2, H / 2 + 1);
+  ctx.globalAlpha = 1; ctx.textAlign = 'left';
+}
+function makeButton(label, w, h, onClick, { css = '#818cf8' } = {}) {
+  const g = new THREE.Group();
+  const body = new THREE.Mesh(rbox(w, h, 0.016, 0.0075), new THREE.MeshPhysicalMaterial({
+    color: 0x1e293b, metalness: 0.2, roughness: 0.28, clearcoat: 1, emissive: new THREE.Color(css), emissiveIntensity: 0.05 }));
+  body.castShadow = true; g.add(body);
+  const u = { clickable: true, onClick, w, h, body, hoverT: 0, pressT: 0, disabled: false, cool: 0, css, label, baseEm: 0.05 };
+  const face = textPlane(w - 0.004, h - 0.004, (ctx, W, H) => drawBtn(ctx, W, H, u.label, u.css, u.disabled), 2400);
+  face.position.z = 0.0085; g.add(face);
+  u.redrawFace = () => face.userData.redraw();
+  u.setLabel = l => { u.label = l; u.redrawFace(); };
+  g.userData = u; return g;
+}
+function makeDB(label) {
+  const g = new THREE.Group();
+  const glass = new THREE.Mesh(new THREE.CylinderGeometry(0.075, 0.075, 0.17, 64, 1, true), new THREE.MeshPhysicalMaterial({
+    color: 0x93c5fd, transparent: true, opacity: 0.22, roughness: 0.06, clearcoat: 1, side: THREE.DoubleSide, depthWrite: false }));
+  g.add(glass);
+  const capMat = new THREE.MeshPhysicalMaterial({ color: 0x1e3a8a, metalness: 0.6, roughness: 0.25, clearcoat: 1, emissive: 0x3b82f6, emissiveIntensity: 0.35 });
+  for (const y of [-0.09, 0.09]) {
+    const cap = new THREE.Mesh(new THREE.CylinderGeometry(0.078, 0.078, 0.012, 64), capMat); cap.position.y = y; cap.castShadow = true; g.add(cap);
+    const ring = new THREE.Mesh(new THREE.TorusGeometry(0.079, 0.0016, 8, 96), new THREE.MeshBasicMaterial({ color: 0x67e8f9, toneMapped: false }));
+    ring.rotation.x = Math.PI / 2; ring.position.y = y + (y > 0 ? 0.006 : -0.006); g.add(ring);
+  }
+  const recs = [];
+  [-0.05, 0, 0.05].forEach(y => {
+    const r = new THREE.Mesh(new THREE.CylinderGeometry(0.064, 0.064, 0.022, 48), new THREE.MeshStandardMaterial({
+      color: 0x0ea5e9, emissive: 0x0ea5e9, emissiveIntensity: 0.6, transparent: true, opacity: 0.85, roughness: 0.3 }));
+    r.position.y = y; g.add(r); recs.push(r);
+  });
+  const glow = new THREE.Sprite(new THREE.SpriteMaterial({ map: glowTex, color: 0x38bdf8, transparent: true, opacity: 0.5, blending: THREE.AdditiveBlending, depthWrite: false }));
+  glow.scale.setScalar(0.4); g.add(glow);
+  const lab = textPlane(0.24, 0.06, (ctx, W, H) => {
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    spacing(ctx, '4px'); ctx.font = `800 ${H * 0.24}px ${FONT}`; ctx.fillStyle = '#7dd3fc'; ctx.fillText('DATABASE', W / 2, H * 0.28); spacing(ctx, '0px');
+    ctx.font = `700 ${H * 0.38}px ${MONO}`; ctx.fillStyle = '#fff'; ctx.fillText(label, W / 2, H * 0.72);
+  });
+  lab.position.set(0, -0.14, 0.02); g.add(lab);
+  g.userData = { recs, flash: 0 };
+  return g;
+}
+function flowDots(curve, n, color, size = 0.012, speed = 0.18) {
+  const arr = new Float32Array(n * 3), geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(arr, 3));
+  const pts = new THREE.Points(geo, new THREE.PointsMaterial({ color, size, map: glowTex, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending }));
+  pts.frustumCulled = false;
+  const tmp = new V();
+  pts.userData.tick = t => {
+    for (let i = 0; i < n; i++) { curve.getPointAt(((i / n) + t * speed) % 1, tmp); arr[i * 3] = tmp.x; arr[i * 3 + 1] = tmp.y; arr[i * 3 + 2] = tmp.z; }
+    geo.attributes.position.needsUpdate = true;
+  };
+  pts.userData.tick(0);
+  return pts;
+}
+function glowTube(curve, color, r = 0.0028) {
+  const g = new THREE.Group();
+  g.add(new THREE.Mesh(new THREE.TubeGeometry(curve, 64, r, 8), new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.9, toneMapped: false })));
+  g.add(new THREE.Mesh(new THREE.TubeGeometry(curve, 64, r * 3, 8), new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.12, blending: THREE.AdditiveBlending, depthWrite: false })));
+  return g;
+}
+function disposeTree(o) {
+  o.traverse(n => {
+    n.geometry?.dispose();
+    const m = n.material; if (!m) return;
+    (Array.isArray(m) ? m : [m]).forEach(mm => { if (mm.map && !mm.map.userData.shared) mm.map.dispose(); mm.dispose(); });
+  });
+}
+
+/* ---------------------------------------------------------------
+   Tweens, particles, sound, haptics
+---------------------------------------------------------------- */
+const easeOutCubic = k => 1 - Math.pow(1 - k, 3);
+const easeInCubic = k => k * k * k;
+const easeInOutCubic = k => k < 0.5 ? 4 * k * k * k : 1 - Math.pow(-2 * k + 2, 3) / 2;
+const easeOutBack = k => { const c1 = 1.70158, c3 = c1 + 1; return 1 + c3 * Math.pow(k - 1, 3) + c1 * Math.pow(k - 1, 2); };
+let tweens = [];
+function tween(tw) { tw.t = -(tw.delay || 0); tw.dur = tw.dur || 0.5; tw.ease = tw.ease || easeOutCubic; tweens.push(tw); return tw; }
+function cancelTweens(owner) { tweens = tweens.filter(t => t.owner !== owner); }
+function updateTweens(dt) {
+  for (const tw of [...tweens]) {
+    tw.t += dt; if (tw.t < 0) continue;
+    if (!tw.started) { tw.started = true; tw.start?.(); }
+    const k = Math.min(1, tw.t / tw.dur);
+    tw.update?.(tw.ease(k));
+    if (k >= 1) { tweens.splice(tweens.indexOf(tw), 1); tw.done?.(); }
+  }
+}
+function moveTo(obj, { pos, quat, scale, dur = 0.5, delay = 0, ease = easeOutCubic, done }) {
+  let p0, q0, s0; const sv = scale == null ? null : (typeof scale === 'number' ? new V(scale, scale, scale) : scale);
+  return tween({ dur, delay, ease, owner: obj,
+    start() { p0 = obj.position.clone(); q0 = obj.quaternion.clone(); s0 = obj.scale.clone(); },
+    update(k) { if (pos) obj.position.lerpVectors(p0, pos, k); if (quat) obj.quaternion.slerpQuaternions(q0, quat, Math.min(1, Math.max(0, k))); if (sv) obj.scale.lerpVectors(s0, sv, k); },
+    done });
+}
+function flyArc(obj, start, end, { dur = 0.8, delay = 0, lift = new V(0, 0.1, 0.08), scaleTo = 1, done }) {
+  const c = start.clone().add(end).multiplyScalar(0.5).add(lift); const s0 = obj.scale.x;
+  obj.visible = delay <= 0;
+  return tween({ dur, delay, ease: easeInOutCubic, owner: obj,
+    start() { obj.visible = true; },
+    update(k) {
+      const a = (1 - k) * (1 - k), b = 2 * (1 - k) * k, cc = k * k;
+      obj.position.set(start.x * a + c.x * b + end.x * cc, start.y * a + c.y * b + end.y * cc, start.z * a + c.z * b + end.z * cc);
+      obj.scale.setScalar(s0 + (scaleTo - s0) * k);
+    }, done });
+}
+const bursts = [];
+function burst(pos, color = 0x34d399, n = 60, speed = 0.55) {
+  const arr = new Float32Array(n * 3), vel = [];
+  for (let i = 0; i < n; i++) {
+    arr.set([pos.x, pos.y, pos.z], i * 3);
+    vel.push(new V(Math.random() - 0.5, Math.random() - 0.3, Math.random() - 0.5).normalize().multiplyScalar(speed * (0.3 + Math.random())));
+  }
+  const geo = new THREE.BufferGeometry(); geo.setAttribute('position', new THREE.BufferAttribute(arr, 3));
+  const pts = new THREE.Points(geo, new THREE.PointsMaterial({ color, size: 0.016, map: glowTex, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending }));
+  pts.frustumCulled = false; scene.add(pts); bursts.push({ pts, vel, life: 0, max: 1.1 });
+}
+function updateBursts(dt) {
+  for (let i = bursts.length - 1; i >= 0; i--) {
+    const b = bursts[i]; b.life += dt;
+    const a = b.pts.geometry.attributes.position;
+    b.vel.forEach((v, j) => { v.multiplyScalar(0.93); v.y -= 0.5 * dt; a.array[j * 3] += v.x * dt; a.array[j * 3 + 1] += v.y * dt; a.array[j * 3 + 2] += v.z * dt; });
+    a.needsUpdate = true; b.pts.material.opacity = 1 - b.life / b.max;
+    if (b.life >= b.max) { scene.remove(b.pts); b.pts.geometry.dispose(); b.pts.material.dispose(); bursts.splice(i, 1); }
+  }
+}
+let actx = null;
+function tone(f, t0, dur, type = 'sine', vol = 0.12) {
+  const o = actx.createOscillator(), g = actx.createGain();
+  o.type = type; o.frequency.setValueAtTime(f, t0);
+  g.gain.setValueAtTime(0.0001, t0); g.gain.exponentialRampToValueAtTime(vol, t0 + 0.01); g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+  o.connect(g).connect(actx.destination); o.start(t0); o.stop(t0 + dur + 0.02);
+}
+function sfx(k) {
+  try {
+    actx = actx || new (window.AudioContext || window.webkitAudioContext)();
+    if (actx.state === 'suspended') actx.resume();
+    const n = actx.currentTime;
+    if (k === 'grab') tone(620, n, 0.07, 'triangle', 0.07);
+    else if (k === 'snap') { tone(784, n, 0.12); tone(1175, n + 0.07, 0.2); }
+    else if (k === 'error') { tone(190, n, 0.16, 'sawtooth', 0.05); tone(150, n + 0.09, 0.2, 'sawtooth', 0.05); }
+    else if (k === 'click') tone(900, n, 0.05, 'square', 0.03);
+    else if (k === 'tick') tone(1320, n, 0.05, 'sine', 0.05);
+    else if (k === 'done') [523, 659, 784, 1047].forEach((f, i) => tone(f, n + i * 0.11, 0.3, 'sine', 0.1));
+  } catch (e) {}
+}
+function haptic(s, i = 0.5, ms = 40) { try { s?.source?.gamepad?.hapticActuators?.[0]?.pulse(i, ms); } catch (e) {} }
+
+/* ---------------------------------------------------------------
+   Interaction state
+---------------------------------------------------------------- */
+let grabbables = [], slots = [], lessonClickables = [];
+const uiClickables = [];
+const hovered = new Set();
+const raycaster = new THREE.Raycaster(); raycaster.camera = camera;
+const tmpM = new THREE.Matrix4(), v1 = new V(), v2 = new V(), vT = new V(), vP = new V();
+
+function aim(obj) {
+  tmpM.identity().extractRotation(obj.matrixWorld);
+  raycaster.ray.origin.setFromMatrixPosition(obj.matrixWorld);
+  raycaster.ray.direction.set(0, 0, -1).applyMatrix4(tmpM);
+  raycaster.far = 6;
+}
+function pick() {
+  const targets = [...uiClickables, ...lessonClickables, ...grabbables.filter(g => !g.userData.locked && !g.userData.heldBy)];
+  for (const h of raycaster.intersectObjects(targets, true)) {
+    let o = h.object;
+    while (o && !(o.userData.grabbable || o.userData.clickable)) o = o.parent;
+    if (!o) continue;
+    if (o.userData.clickable && o.userData.disabled) continue;
+    return { obj: o, point: h.point, distance: h.distance };
+  }
+  return null;
+}
+function nearestGrabbable(p, r) {
+  let best = null, bd = r;
+  for (const o of grabbables) {
+    const u = o.userData; if (u.locked || u.heldBy) continue;
+    o.worldToLocal(vT.copy(p));
+    const dx = Math.max(Math.abs(vT.x) - u.w / 2, 0), dy = Math.max(Math.abs(vT.y) - u.h / 2, 0), dz = Math.max(Math.abs(vT.z) - u.d / 2, 0);
+    const d = Math.hypot(dx, dy, dz);
+    if (d < bd) { bd = d; best = o; }
+  }
+  return best;
+}
+function grab(s, o, holder, via) {
+  const prev = o.userData.heldBy; if (prev) { prev.held = null; }
+  cancelTweens(o);
+  holder.updateMatrixWorld(true); o.updateMatrixWorld(true);
+  holder.attach(o);
+  o.userData.heldBy = s; o.userData.floating = false;
+  s.held = o; s.via = via; s.holder = holder;
+  sfx('grab'); haptic(s, 0.35, 25);
+  if (s.ctrl && holder === s.ctrl && o.position.length() > 0.32) moveTo(o, { pos: o.position.clone().setLength(0.3), dur: 0.35 });
+}
+function release(s) {
+  const o = s.held; if (!o) return;
+  s.held = null; s.holder = null; o.userData.heldBy = null;
+  cancelTweens(o);
+  current.group.attach(o);
+  tryDrop(o, s);
+}
+function returnHome(o) {
+  moveTo(o, { pos: o.userData.home, quat: o.userData.homeQ, dur: 0.7, done: () => { o.userData.floating = true; o.userData.fk = 0; } });
+}
+function tryDrop(o, s) {
+  o.getWorldPosition(v1);
+  let best = null, bd = SNAP;
+  for (const sl of slots) { if (sl.userData.filled) continue; const d = v1.distanceTo(sl.getWorldPosition(v2)); if (d < bd) { bd = d; best = sl; } }
+  if (best) {
+    const u = best.userData;
+    if (u.accepts === o.userData.key) {
+      const ok = u.canAccept ? u.canAccept(o) : true;
+      if (ok === true) { fillSlot(best, o, s); return; }
+      setStatus('⚠ ' + ok, 'warn');
+    } else {
+      setStatus(u.wrongMsg ? u.wrongMsg(o) : `✗ ${o.userData.title} doesn't belong here — read the labels again.`, 'bad');
+      u.errT = 1;
+    }
+    sfx('error'); o.userData.errT = 1; haptic(s, 0.8, 90);
+  }
+  returnHome(o);
+}
+function fillSlot(sl, o, s) {
+  const L = current;
+  sl.userData.filled = true; o.userData.locked = true; o.userData.floating = false;
+  sl.attach(o);
+  moveTo(o, { pos: new V(0, 0, o.userData.d / 2 + 0.002), quat: new THREE.Quaternion(), dur: 0.4, ease: easeOutBack });
+  sl.userData.plane.visible = false;
+  sl.getWorldPosition(v1);
+  burst(v1.clone(), C[o.userData.kind].hex, 70); burst(v1.clone(), 0xffffff, 25, 0.3);
+  sfx('snap'); haptic(s, 0.6, 60);
+  L.placed++;
+  if (L.total) setStatus(`✓ Correct! ${L.placed} / ${L.total} placed`, 'good');
+  sl.userData.onFill?.(o);
+  if (L.autoComplete && slots.every(x => x.userData.filled)) setTimeout(() => lessonDone(L), 650);
+}
+function pressButton(c) {
+  const u = c.userData; const now = performance.now();
+  if (u.disabled || now < u.cool) return;
+  u.cool = now + 450; u.pressT = 1; sfx('click');
+  u.onClick(c);
+}
+
+/* ---------------------------------------------------------------
+   XR controllers + hands
+---------------------------------------------------------------- */
+const ctrlFactory = new XRControllerModelFactory();
+function makeRay() {
+  const geo = new THREE.BufferGeometry().setFromPoints([new V(0, 0, 0), new V(0, 0, -1)]);
+  geo.setAttribute('color', new THREE.Float32BufferAttribute([0.7, 0.8, 1, 0.95, 0.7, 0.8, 1, 0], 4));
+  return new THREE.Line(geo, new THREE.LineBasicMaterial({ vertexColors: true, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending }));
+}
+function glowSprite(color, size) {
+  const s = new THREE.Sprite(new THREE.SpriteMaterial({ map: glowTex, color, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending }));
+  s.scale.setScalar(size); return s;
+}
+const inputs = [];
+for (let i = 0; i < 2; i++) {
+  const ctrl = renderer.xr.getController(i), grip = renderer.xr.getControllerGrip(i), hand = renderer.xr.getHand(i);
+  grip.add(ctrlFactory.createControllerModel(grip));
+  const ray = makeRay(); ray.visible = false; ctrl.add(ray);
+  const cursor = glowSprite(0xa5b4fc, 0.03); cursor.visible = false;
+  const tipI = glowSprite(0x67e8f9, 0.022), tipT = glowSprite(0x67e8f9, 0.018); tipI.visible = tipT.visible = false;
+  const anchor = new THREE.Object3D();
+  scene.add(ctrl, grip, hand, cursor, tipI, tipT, anchor);
+  const s = { i, ctrl, grip, hand, ray, cursor, tipI, tipT, anchor, source: null, isHand: false, held: null, via: null,
+              idx: new V(), thumb: new V(), pinch: new V(), tmp: new V(), pokeTarget: null };
+  ctrl.addEventListener('connected', e => { s.source = e.data; s.isHand = !!e.data.hand; });
+  ctrl.addEventListener('disconnected', () => { if (s.held) release(s); s.source = null; ray.visible = false; });
+  ctrl.addEventListener('selectstart', () => onGrabStart(s, 'select'));
+  ctrl.addEventListener('selectend', () => onGrabEnd(s, 'select'));
+  ctrl.addEventListener('squeezestart', () => onGrabStart(s, 'squeeze'));
+  ctrl.addEventListener('squeezeend', () => onGrabEnd(s, 'squeeze'));
+  inputs.push(s);
+}
+function handPoints(s) {
+  const j = s.hand.joints || {};
+  const it = j['index-finger-tip'], tt = j['thumb-tip'], wr = j['wrist'];
+  if (!it || !tt || !it.visible) return false;
+  it.getWorldPosition(s.idx); tt.getWorldPosition(s.thumb);
+  s.pinch.addVectors(s.idx, s.thumb).multiplyScalar(0.5);
+  s.anchor.position.copy(s.pinch);
+  if (wr) wr.getWorldQuaternion(s.anchor.quaternion);
+  s.anchor.updateMatrixWorld(true);
+  return true;
+}
+function onGrabStart(s, via) {
+  if (s.held) return;
+  let nearPt = null;
+  if (s.isHand) { if (handPoints(s)) nearPt = s.pinch; }
+  else nearPt = s.grip.getWorldPosition(s.tmp);
+  if (nearPt) {
+    const o = nearestGrabbable(nearPt, s.isHand ? 0.05 : 0.06);
+    if (o) { grab(s, o, s.isHand ? s.anchor : s.grip, via); return; }
+  }
+  aim(s.ctrl); const hit = pick(); if (!hit) return;
+  if (hit.obj.userData.clickable) { if (via === 'select') { pressButton(hit.obj); haptic(s, 0.3, 20); } return; }
+  grab(s, hit.obj, s.ctrl, via);
+}
+function onGrabEnd(s, via) { if (s.held && s.via === via) release(s); }
+function poke(s) {
+  let inside = null;
+  for (const c of [...uiClickables, ...lessonClickables]) {
+    const u = c.userData; if (u.disabled) continue;
+    c.worldToLocal(vP.copy(s.idx));
+    if (Math.abs(vP.x) < u.w / 2 && Math.abs(vP.y) < u.h / 2 && vP.z < 0.018 && vP.z > -0.02) { inside = c; break; }
+  }
+  if (inside && s.pokeTarget !== inside) { pressButton(inside); haptic(s, 0.3, 20); }
+  s.pokeTarget = inside;
+}
+function updateInputs() {
+  hovered.clear();
+  if (mouseHover && !renderer.xr.isPresenting) hovered.add(mouseHover);
+  if (!renderer.xr.isPresenting) return;
+  for (const s of inputs) {
+    s.cursor.visible = false; s.tipI.visible = s.tipT.visible = false;
+    if (!s.source) { s.ray.visible = false; continue; }
+    let nearPt = null;
+    if (s.isHand) {
+      if (handPoints(s)) {
+        nearPt = s.pinch;
+        s.tipI.position.copy(s.idx); s.tipT.position.copy(s.thumb); s.tipI.visible = s.tipT.visible = true;
+        poke(s);
+      }
+    } else nearPt = s.grip.getWorldPosition(s.tmp);
+    let near = null;
+    if (nearPt && !s.held) { near = nearestGrabbable(nearPt, s.isHand ? 0.05 : 0.06); if (near) hovered.add(near); }
+    if (s.held || near) { s.ray.visible = false; continue; }
+    s.ray.visible = true;
+    aim(s.ctrl); const hit = pick();
+    if (hit) { hovered.add(hit.obj); s.ray.scale.z = hit.distance; s.cursor.position.copy(hit.point); s.cursor.visible = true; }
+    else s.ray.scale.z = s.isHand ? 0.4 : 1.4;
+    s.ray.material.opacity = s.isHand ? 0.5 : 1;
+  }
+}
+function updateHover(dt, t) {
+  for (const o of grabbables) {
+    const u = o.userData;
+    const tgt = (hovered.has(o) || u.heldBy) ? 1 : 0;
+    u.hoverT += (tgt - u.hoverT) * Math.min(1, dt * 12);
+    u.errT = Math.max(0, u.errT - dt * 1.4);
+    u.halo.material.color.copy(u.baseCol).lerp(RED, Math.min(1, u.errT * 1.5));
+    u.halo.material.opacity = Math.max(u.hoverT * 0.55, u.errT * 0.85);
+    u.body.material.emissiveIntensity = 0.12 + u.hoverT * 0.3;
+    if (u.floating && !u.locked && !u.heldBy) {
+      u.fk = Math.min(1, u.fk + dt);
+      o.position.y = u.home.y + Math.sin(t * 1.6 + u.phase) * 0.006 * u.fk;
+    }
+  }
+  for (const c of [...uiClickables, ...lessonClickables]) {
+    const u = c.userData;
+    const tgt = hovered.has(c) && !u.disabled ? 1 : 0;
+    u.hoverT += (tgt - u.hoverT) * Math.min(1, dt * 12);
+    u.pressT = Math.max(0, (u.pressT || 0) - dt * 5);
+    const pulse = u.pulse && !u.disabled ? 0.5 + 0.5 * Math.sin(t * 5) : 0;
+    c.scale.setScalar(1 + u.hoverT * 0.035 - u.pressT * 0.07 + pulse * 0.035);
+    if (u.body) u.body.material.emissiveIntensity = (u.baseEm ?? 0.05) + u.hoverT * 0.35 + (u.selected ? 0.25 : 0) + pulse * 0.25;
+  }
+}
+function updateSlots(dt, t) {
+  const hl = new Map();
+  for (const s of [...inputs, mouseState]) {
+    const o = s.held; if (!o) continue;
+    o.getWorldPosition(v1);
+    let best = null, bd = SNAP;
+    for (const sl of slots) { if (sl.userData.filled) continue; const d = v1.distanceTo(sl.getWorldPosition(v2)); if (d < bd) { bd = d; best = sl; } }
+    if (best) hl.set(best, best.userData.accepts === o.userData.key ? 'good' : 'bad');
+  }
+  for (const sl of slots) {
+    const u = sl.userData; if (u.filled) continue;
+    const st = hl.get(sl) || 'idle', m = u.plane.material;
+    m.color.lerp(st === 'good' ? GREEN : st === 'bad' ? AMBER : u.idleColor, Math.min(1, dt * 12));
+    if (u.errT > 0) { u.errT -= dt * 1.5; m.color.lerp(RED, Math.max(0, u.errT)); }
+    m.opacity = st === 'idle' ? 0.55 + 0.3 * Math.sin(t * 3 + u.phase) : 1;
+    const sc = st === 'good' ? 1.06 : 1;
+    u.plane.scale.lerp(vT.set(sc, sc, 1), Math.min(1, dt * 10));
+  }
+}
+
+/* ---------------------------------------------------------------
+   Desktop mouse interaction
+---------------------------------------------------------------- */
+const dom = renderer.domElement;
+const mouseState = { isMouse: true, held: null, via: 'mouse' };
+const mouseHolder = new THREE.Object3D(); scene.add(mouseHolder);
+const dragPlane = new THREE.Plane(), ndc = new THREE.Vector2();
+let mouseHover = null;
+function setNdc(e) { ndc.set((e.clientX / innerWidth) * 2 - 1, -(e.clientY / innerHeight) * 2 + 1); raycaster.setFromCamera(ndc, camera); }
+dom.addEventListener('pointerdown', e => {
+  if (renderer.xr.isPresenting) return;
+  setNdc(e); const hit = pick(); if (!hit) return;
+  controls.enabled = false;
+  if (hit.obj.userData.clickable) { pressButton(hit.obj); return; }
+  camera.getWorldDirection(v1);
+  dragPlane.setFromNormalAndCoplanarPoint(v1.clone().negate(), hit.point);
+  mouseHolder.position.copy(hit.point); mouseHolder.quaternion.identity(); mouseHolder.updateMatrixWorld(true);
+  grab(mouseState, hit.obj, mouseHolder, 'mouse');
+  dom.setPointerCapture(e.pointerId);
+});
+dom.addEventListener('pointermove', e => {
+  if (renderer.xr.isPresenting) return;
+  setNdc(e);
+  if (mouseState.held) { if (raycaster.ray.intersectPlane(dragPlane, v1)) mouseHolder.position.copy(v1); return; }
+  const hit = pick(); mouseHover = hit ? hit.obj : null;
+  dom.style.cursor = hit ? (hit.obj.userData.grabbable ? 'grab' : 'pointer') : 'default';
+});
+dom.addEventListener('pointerup', () => { if (mouseState.held) release(mouseState); controls.enabled = true; });
+dom.addEventListener('wheel', e => {
+  if (!mouseState.held) return;
+  e.preventDefault(); camera.getWorldDirection(v1);
+  mouseHolder.position.addScaledVector(v1, -e.deltaY * 0.0006);
+  dragPlane.setFromNormalAndCoplanarPoint(v1.clone().negate(), mouseHolder.position);
+}, { passive: false });
+const controls = new OrbitControls(camera, dom);   // created after our pointerdown so we can disable it first
+controls.target.set(0.1, 1.27, -0.95); controls.enableDamping = true; controls.update();
+addEventListener('keydown', e => { if (e.key === 'ArrowRight') goTo(UI.idx + 1); if (e.key === 'ArrowLeft') goTo(UI.idx - 1); });
+
+/* ---------------------------------------------------------------
+   Info panel (UI)
+---------------------------------------------------------------- */
+const UI = { idx: 0, title: '', body: '', task: '', status: '', kind: 'info' };
+const ui = new THREE.Group(); ui.position.set(-0.62, 1.32, 0.02); ui.rotation.y = 0.5; world.add(ui);
+const panel = glassCard(0.54, 0.66, 0x6366f1, 0.02, 0.82); ui.add(panel);
+const panelFace = textPlane(0.53, 0.65, drawPanel, 2000); panelFace.position.z = 0.0105; ui.add(panelFace);
+function setStatus(text, kind = 'info') { UI.status = text; UI.kind = kind; panelFace.userData.redraw(); }
+function drawPanel(ctx, W, H) {
+  const L = lessons[UI.idx]; const ac = L ? L.accent : '#818cf8'; const n = lessons.length; const pad = 58;
+  rr(ctx, 3, 3, W - 6, H - 6, 22);
+  const bg = ctx.createLinearGradient(0, 0, 0, H); bg.addColorStop(0, 'rgba(30,27,75,0.5)'); bg.addColorStop(1, 'rgba(2,6,23,0.25)');
+  ctx.fillStyle = bg; ctx.fill();
+  const bd = ctx.createLinearGradient(0, 0, W, H); bd.addColorStop(0, ac); bd.addColorStop(0.6, 'rgba(255,255,255,0.12)'); bd.addColorStop(1, ac);
+  ctx.strokeStyle = bd; ctx.lineWidth = 4; ctx.stroke();
+  ctx.textBaseline = 'alphabetic';
+  let y = 78;
+  spacing(ctx, '5px'); ctx.font = `700 22px ${FONT}`; ctx.fillStyle = '#a5b4fc'; ctx.fillText('SAP ABAP · MIXED REALITY LAB', pad, y); spacing(ctx, '0px');
+  for (let i = 0; i < n; i++) {
+    ctx.beginPath(); ctx.arc(W - pad - (n - 1 - i) * 30, y - 8, i === UI.idx ? 10 : 7, 0, Math.PI * 2);
+    ctx.fillStyle = (i < UI.idx || (i === UI.idx && L?.completed)) ? '#34d399' : (i === UI.idx ? ac : 'rgba(148,163,184,0.35)'); ctx.fill();
+  }
+  y += 72; spacing(ctx, '4px'); ctx.font = `800 24px ${FONT}`; ctx.fillStyle = ac;
+  ctx.fillText(UI.idx === 0 ? 'START HERE' : (UI.idx === n - 1 ? 'RECAP' : `LESSON ${UI.idx} OF ${n - 2}`), pad, y); spacing(ctx, '0px');
+  y += 74; ctx.font = `800 56px ${FONT}`; ctx.fillStyle = '#fff';
+  for (const line of wrapLines(ctx, UI.title, W - 2 * pad)) { ctx.fillText(line, pad, y); y += 66; }
+  y -= 20; const dg = ctx.createLinearGradient(pad, 0, W - pad, 0); dg.addColorStop(0, ac); dg.addColorStop(1, 'rgba(255,255,255,0)');
+  ctx.fillStyle = dg; ctx.fillRect(pad, y, W - 2 * pad, 3);
+  y += 56; ctx.font = `400 32px ${FONT}`; ctx.fillStyle = '#cbd5e1';
+  for (const line of wrapLines(ctx, UI.body, W - 2 * pad)) { ctx.fillText(line, pad, y); y += 46; }
+  y += 22; ctx.font = `600 31px ${FONT}`; const tl = wrapLines(ctx, UI.task, W - 2 * pad - 60); const bh = 84 + tl.length * 43;
+  rr(ctx, pad, y, W - 2 * pad, bh, 22); ctx.fillStyle = 'rgba(255,255,255,0.06)'; ctx.fill(); ctx.strokeStyle = ac + '99'; ctx.lineWidth = 2; ctx.stroke();
+  spacing(ctx, '3px'); ctx.font = `800 21px ${FONT}`; ctx.fillStyle = ac; ctx.fillText('YOUR TASK', pad + 30, y + 44); spacing(ctx, '0px');
+  ctx.font = `600 31px ${FONT}`; ctx.fillStyle = '#f8fafc'; let ty = y + 88; for (const l of tl) { ctx.fillText(l, pad + 30, ty); ty += 43; }
+  const col = { info: '#94a3b8', good: '#34d399', bad: '#f87171', warn: '#fbbf24' }[UI.kind] || '#94a3b8';
+  ctx.font = `700 28px ${FONT}`; const sl = wrapLines(ctx, UI.status, W - 2 * pad - 56).slice(0, 3);
+  const sh = 34 + sl.length * 40, sy = H - 44 - sh;
+  rr(ctx, pad, sy, W - 2 * pad, sh, Math.min(22, sh / 2)); ctx.fillStyle = col + '22'; ctx.fill(); ctx.strokeStyle = col + 'aa'; ctx.lineWidth = 2; ctx.stroke();
+  ctx.fillStyle = col; let y2 = sy + 47; for (const l of sl) { ctx.fillText(l, pad + 28, y2); y2 += 40; }
+}
+const backBtn = makeButton('◀  Back', 0.155, 0.06, () => goTo(UI.idx - 1));
+const nextBtn = makeButton('Next  ▶', 0.155, 0.06, () => goTo(UI.idx === lessons.length - 1 ? 0 : UI.idx + 1), { css: '#34d399' });
+const reBtn = makeButton('↻  Recenter', 0.155, 0.06, () => {
+  if (renderer.xr.isPresenting) recenterIn = 1; else setStatus('Recenter works inside the headset.', 'info');
+}, { css: '#22d3ee' });
+[backBtn, nextBtn, reBtn].forEach((b, i) => { b.position.set(-0.175 + i * 0.175, -0.375, 0.004); ui.add(b); uiClickables.push(b); });
+
+/* ---------------------------------------------------------------
+   Lessons
+---------------------------------------------------------------- */
+const lessons = [
+  { accent: '#818cf8', title: 'The ABAP Mind Map', build: buildMindMap,
+    body: "ABAP (Advanced Business Application Programming) is SAP's language for business logic. Before writing code, see the big picture: six pillars every ABAP developer uses daily, branching out from the glowing core.",
+    task: 'Point and pinch (or pull the trigger / tap) on each branch card to open it. Explore all 6 — or press Next any time.',
+    status0: '0 / 6 branches explored', done: '✓ All 6 pillars explored — press Next ▶' },
+  { accent: '#fbbf24', title: 'Domain → Data Element', build: buildDomain,
+    body: 'In the ABAP Dictionary (SE11) a DOMAIN stores the technical definition: data type, length, decimals, allowed values. A DATA ELEMENT gives it business meaning (field labels, F1 help) and points to exactly one domain. One domain can serve many data elements.',
+    task: 'Grab each orange DOMAIN and drop it into the cyan DATA ELEMENT that needs it. Check type and length!',
+    status0: 'Grab a domain to begin', done: '✓ Technical (domain) + meaning (data element) = reusable field definition. Press Next ▶' },
+  { accent: '#22d3ee', title: 'Data Element → Table Field', build: buildTable,
+    body: 'A transparent table in SE11 is a list of fields. Every field is typed by a data element, so its type and length flow in from the domain behind it. MANDT (client) is always the first key field and is already there.',
+    task: 'Grab the cyan DATA ELEMENTS and drop each into the matching field row of table ZMATERIAL. Watch Data Type and Length fill in.',
+    status0: '0 / 3 fields typed', done: '✓ Table activated — SAP created ZMATERIAL in the database. Press Next ▶' },
+  { accent: '#34d399', title: 'SELECT → Internal Table → LOOP', build: buildSQL,
+    body: 'Open SQL reads database rows into an INTERNAL TABLE (many rows held in memory). LOOP AT then copies one row at a time into a WORK AREA (a single row) so you can process or print it.',
+    task: '1. Drop the SELECT statement into line 4 of the program.  2. Drop LOOP AT into line 5 and watch every row flow through the work area.',
+    status0: 'Step 1 of 2 — place the SELECT statement', done: '✓ 3 rows read with SELECT, processed one by one with LOOP AT. Press Next ▶' },
+  { accent: '#f472b6', title: 'Your First Report', build: buildReport,
+    body: 'A report program (SE38) runs top to bottom. Start with REPORT, declare variables with DATA, assign values, decide with IF … ENDIF and print with WRITE. Order matters!',
+    task: 'Put the 6 code lines into the editor in the right order, then press ▶ Execute (F8).',
+    status0: '0 / 6 lines placed', done: '✓ Program executed — you just ran your first ABAP report! Press Next ▶' },
+  { accent: '#a78bfa', title: 'Recap: The ABAP Backbone', build: buildRecap,
+    body: 'Domain → Data element → Table field → SELECT into an internal table → LOOP into a work area → WRITE. This chain is the backbone of classic ABAP. In a real system you will use SE11, SE38, SE80 and the debugger to build it.',
+    task: 'Walk around the glowing flow and review each step. Press Restart to run the lab again.',
+    status0: 'Course complete', done: '✓ Course complete — great work!' },
+];
+let current = null;
+
+function goTo(i) {
+  if (i < 0 || i >= lessons.length) return;
+  for (const s of [...inputs, mouseState]) if (s.held) { const o = s.held; s.held = null; o.removeFromParent(); disposeTree(o); }
+  const old = current;
+  if (old) { const r = old.root; moveTo(r, { scale: 0.001, dur: 0.25, ease: easeInCubic, done: () => { world.remove(r); disposeTree(r); } }); }
+  grabbables = []; slots = []; lessonClickables = []; mouseHover = null;
+  const L = lessons[i];
+  Object.assign(L, { placed: 0, completed: false, total: undefined, autoComplete: true, update: null });
+  L.root = new THREE.Group(); L.root.position.set(0.3, 1.3, -0.1); world.add(L.root);
+  L.group = new THREE.Group(); L.group.position.set(-0.3, -1.3, 0.1); L.root.add(L.group);
+  current = L;
+  L.build(L);
+  if (L.total === undefined) L.total = slots.length;
+  L.root.scale.setScalar(0.001);
+  moveTo(L.root, { scale: 1, dur: 0.6, delay: old ? 0.15 : 0, ease: easeOutBack });
+  Object.assign(UI, { idx: i, title: L.title, body: L.body, task: L.task });
+  nextBtn.userData.pulse = false;
+  nextBtn.userData.setLabel(i === lessons.length - 1 ? 'Restart  ↻' : 'Next  ▶');
+  backBtn.userData.disabled = i === 0; backBtn.userData.redrawFace();
+  setStatus(L.status0, 'info');
+}
+function lessonDone(L) {
+  if (L !== current || L.completed) return;
+  L.completed = true; setStatus(L.done, 'good'); sfx('done');
+  nextBtn.userData.pulse = true;
+  const cols = [0x34d399, 0x22d3ee, 0xfbbf24, 0xf472b6, 0xa78bfa];
+  for (let k = 0; k < 6; k++) setTimeout(() => burst(world.localToWorld(new V(-0.1 + Math.random() * 0.9, 1.15 + Math.random() * 0.45, -0.15 + Math.random() * 0.25)), cols[k % 5], 55, 0.6), k * 130);
+}
+
+/* ---------- Lesson 0: Mind map ---------- */
+function buildMindMap(L) {
+  const G = L.group; L.autoComplete = false; L.total = 0;
+  const C0 = new V(0.27, 1.33, -0.2);
+  const core = new THREE.Group(); core.position.copy(C0); G.add(core);
+  const orb = new THREE.Mesh(new THREE.SphereGeometry(0.05, 64, 32), new THREE.MeshPhysicalMaterial({
+    color: 0x6366f1, emissive: 0x4338ca, emissiveIntensity: 0.9, roughness: 0.12, clearcoat: 1, iridescence: 0.7, iridescenceIOR: 1.6 }));
+  orb.castShadow = true; core.add(orb);
+  core.add(glowSprite(0x818cf8, 0.34));
+  const rings = [0, 1, 2].map(i => {
+    const r = new THREE.Mesh(new THREE.TorusGeometry(0.075 + i * 0.016, 0.0022, 12, 128), new THREE.MeshBasicMaterial({
+      color: [0xa5b4fc, 0x22d3ee, 0xf472b6][i], transparent: true, opacity: 0.85, blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false }));
+    r.rotation.set(1.2 + i * 0.5, i * 0.7, 0); core.add(r); return r;
+  });
+  const title = textPlane(0.3, 0.07, (ctx, W, H) => {
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.font = `800 ${H * 0.5}px ${FONT}`;
+    const gr = ctx.createLinearGradient(0, 0, W, 0); gr.addColorStop(0.2, '#c7d2fe'); gr.addColorStop(0.8, '#67e8f9');
+    ctx.fillStyle = gr; ctx.fillText('SAP ABAP', W / 2, H * 0.4);
+    ctx.font = `600 ${H * 0.2}px ${FONT}`; ctx.fillStyle = '#94a3b8'; ctx.fillText('the big picture', W / 2, H * 0.86);
+  });
+  title.position.set(0, -0.125, 0.03); core.add(title);
+
+  const B = [
+    { t: 'ABAP Dictionary', s: 'SE11', items: ['Domain', 'Data element', 'Table / Structure', 'Table type'], col: '#fbbf24', hex: 0xf59e0b,
+      d: 'The ABAP Dictionary (SE11) is the central metadata store. Domains define technical types, data elements add meaning, and tables, structures and table types are built from them. Activating a table creates it in the database.' },
+    { t: 'Data & Types', s: 'DATA · TYPES', items: ['Elementary: C N I P D T', 'STRING / XSTRING', 'Work area (1 row)', 'Internal table (n rows)'], col: '#22d3ee', hex: 0x06b6d4,
+      d: 'TYPES defines a type, DATA creates a variable. Elementary types include C (text), N (numeric text), I (integer), P (packed decimal), D (date) and T (time). A work area holds one row, an internal table holds many.' },
+    { t: 'Open SQL', s: 'Database access', items: ['SELECT … INTO', 'INSERT / UPDATE', 'MODIFY / DELETE', 'WHERE · ORDER BY'], col: '#34d399', hex: 0x10b981,
+      d: 'Open SQL is database-independent SQL written inside ABAP. SELECT reads rows into work areas or internal tables; INSERT, UPDATE, MODIFY and DELETE change data. SAP translates it for whatever database is underneath.' },
+    { t: 'Program Flow', s: 'SE38 Reports', items: ['REPORT · WRITE', 'IF / CASE', 'LOOP AT / DO / WHILE', 'Selection screen'], col: '#f472b6', hex: 0xec4899,
+      d: 'Report programs (SE38) run top to bottom. IF and CASE make decisions, LOOP AT, DO and WHILE repeat work, WRITE prints a list, and PARAMETERS / SELECT-OPTIONS build the input screen.' },
+    { t: 'Modularization', s: 'Reuse code', items: ['FORM routines', 'Function modules · SE37', 'Classes · SE24', 'Includes'], col: '#a78bfa', hex: 0x8b5cf6,
+      d: 'Split logic into reusable units: subroutines (FORM, legacy), function modules (SE37, callable across systems), and classes with methods (SE24, ABAP Objects) — the modern standard.' },
+    { t: 'Tools & Debug', s: 'Workbench', items: ['SE80 Object Navigator', 'Debugger (/h)', 'ST22 dump analysis', 'Transport requests'], col: '#60a5fa', hex: 0x3b82f6,
+      d: 'SE80 gives one view of all your objects. Type /h to start the debugger, ST22 explains runtime dumps, and transport requests move your work from development to test to production.' },
+  ];
+  const angles = [150, 90, 30, -30, -90, -150];
+  const explored = new Set(); const flows = []; const cards = [];
+  B.forEach((b, i) => {
+    const a = angles[i] * Math.PI / 180;
+    const p = new V(C0.x + Math.cos(a) * 0.4, C0.y + Math.sin(a) * 0.25, C0.z + 0.05);
+    const curve = new THREE.CatmullRomCurve3([C0.clone(), C0.clone().lerp(p, 0.5).add(new V(0, 0, 0.07)), p.clone().add(new V(0, 0, -0.012))]);
+    G.add(glowTube(curve, b.hex)); const f = flowDots(curve, 7, b.hex, 0.012, 0.35); G.add(f); flows.push(f);
+    const card = glassCard(0.23, 0.125, b.hex, 0.02, 0.82); card.position.copy(p); card.rotation.y = -(p.x - C0.x) * 0.6; G.add(card);
+    const face = textPlane(0.226, 0.121, (ctx, W, H) => {
+      const s = W / 506;
+      rr(ctx, 2, 2, W - 4, H - 4, 18 * s); ctx.globalAlpha = 0.85; ctx.strokeStyle = b.col; ctx.lineWidth = 3 * s; ctx.stroke(); ctx.globalAlpha = 1;
+      ctx.beginPath(); ctx.arc(30 * s, 38 * s, 8 * s, 0, 7); ctx.fillStyle = b.col; ctx.fill();
+      ctx.textBaseline = 'alphabetic';
+      fitFont(ctx, b.t, 800, 34 * s, FONT, W - 70 * s); ctx.fillStyle = '#fff'; ctx.fillText(b.t, 48 * s, 50 * s);
+      ctx.font = `700 ${20 * s}px ${FONT}`; ctx.fillStyle = b.col; ctx.fillText(b.s, 48 * s, 80 * s);
+      ctx.font = `500 ${22 * s}px ${FONT}`;
+      b.items.forEach((it, j) => {
+        const yy = (122 + j * 36) * s;
+        ctx.beginPath(); ctx.arc(34 * s, yy - 7 * s, 4 * s, 0, 7); ctx.fillStyle = b.col; ctx.fill();
+        ctx.fillStyle = '#e2e8f0'; ctx.fillText(it, 48 * s, yy);
+      });
+      if (explored.has(i)) { ctx.font = `800 ${22 * s}px ${FONT}`; ctx.fillStyle = '#34d399'; ctx.textAlign = 'right'; ctx.fillText('✓', W - 22 * s, 46 * s); ctx.textAlign = 'left'; }
+    }, 2240);
+    face.position.z = 0.0105; card.add(face);
+    Object.assign(card.userData, { clickable: true, w: 0.23, h: 0.125, hoverT: 0, pressT: 0, cool: 0, by: p.y, onClick: () => {
+      explored.add(i); cards.forEach(c => c.userData.selected = false); card.userData.selected = true; face.userData.redraw();
+      UI.title = b.t; UI.body = b.d;
+      burst(card.getWorldPosition(new V()), b.hex, 40, 0.4);
+      if (explored.size === 6) lessonDone(L); else setStatus(`${explored.size} / 6 branches explored`, 'info');
+    } });
+    lessonClickables.push(card); cards.push(card);
+  });
+  L.update = (dt, t) => {
+    rings.forEach((r, i) => { r.rotation.z += dt * (0.4 + i * 0.25); r.rotation.x += dt * 0.15 * (i - 1); });
+    orb.scale.setScalar(1 + Math.sin(t * 2.2) * 0.04);
+    flows.forEach(f => f.userData.tick(t));
+    cards.forEach((c, i) => c.position.y = c.userData.by + Math.sin(t * 1.2 + i) * 0.004);
+  };
+}
+
+/* ---------- Lesson 1: Domain → Data element ---------- */
+function buildDomain(L) {
+  const G = L.group;
+  const defs = [
+    { de: 'ZDE_MATNR', label: 'Material Number', dom: 'ZDOM_MATNR', type: 'CHAR', len: '18', x: 0.04 },
+    { de: 'ZDE_PRICE', label: 'Net Price', dom: 'ZDOM_PRICE', type: 'CURR', len: '13, 2 decimals', x: 0.52 },
+  ];
+  for (const d of defs) {
+    const card = glassCard(0.3, 0.22, C.de.hex); card.position.set(d.x, 1.36, -0.14); card.rotation.y = -(d.x - 0.28) * 0.5; G.add(card);
+    d.filled = false;
+    const face = textPlane(0.29, 0.21, (ctx, W, H) => {
+      const s = W / 638;
+      rr(ctx, 2, 2, W - 4, H - 4, 20 * s); ctx.strokeStyle = 'rgba(34,211,238,0.6)'; ctx.lineWidth = 3; ctx.stroke();
+      ctx.textBaseline = 'alphabetic';
+      spacing(ctx, '3px'); ctx.font = `800 ${20 * s}px ${FONT}`; ctx.fillStyle = C.de.css; ctx.fillText('DATA ELEMENT · SE11', 28 * s, 46 * s); spacing(ctx, '0px');
+      ctx.font = `800 ${44 * s}px ${MONO}`; ctx.fillStyle = '#fff'; ctx.fillText(d.de, 28 * s, 98 * s);
+      ctx.font = `500 ${23 * s}px ${FONT}`; ctx.fillStyle = '#94a3b8'; ctx.fillText('Field label', 28 * s, 140 * s); ctx.fillText('Data type', 28 * s, 180 * s);
+      ctx.font = `700 ${24 * s}px ${FONT}`; ctx.fillStyle = '#e2e8f0'; ctx.fillText(d.label, 180 * s, 140 * s);
+      if (d.filled) { ctx.fillStyle = '#34d399'; ctx.font = `700 ${24 * s}px ${MONO}`; ctx.fillText(`${d.type} ${d.len}`, 180 * s, 180 * s); }
+      else { ctx.fillStyle = '#fbbf24'; ctx.fillText('?  comes from a domain', 180 * s, 180 * s); }
+      spacing(ctx, '3px'); ctx.font = `800 ${16 * s}px ${FONT}`; ctx.fillStyle = C.domain.css; ctx.fillText('TECHNICAL DEFINITION', 28 * s, 252 * s); spacing(ctx, '0px');
+    });
+    face.position.z = 0.0105; card.add(face);
+    const slot = makeSlot({ w: 0.19, h: 0.072, accepts: d.dom, label: 'Drop DOMAIN here', idle: C.domain.css });
+    slot.position.set(0, -0.052, 0.0108); card.add(slot);
+    slot.userData.wrongMsg = o => `✗ ${o.userData.title} is ${o.userData.sub} — but ${d.de} (${d.label}) needs ${d.type} ${d.len}.`;
+    slot.userData.onFill = () => { d.filled = true; face.userData.redraw(); };
+  }
+  caption(G, 'DATA ELEMENT  =  business meaning (labels, F1 help)', C.de.css, new V(0.28, 1.52, -0.12), 0.72);
+  caption(G, 'DOMAIN  =  technical type · length · value range', C.domain.css, new V(0.28, 0.955, 0.2), 0.72, -0.38);
+  addGrabbable(G, makeBlock({ kind: 'domain', title: 'ZDOM_PRICE', sub: 'CURR · 13,2', w: 0.17, h: 0.066 }), new V(0.04, 1.05, 0.23));
+  addGrabbable(G, makeBlock({ kind: 'domain', title: 'ZDOM_MATNR', sub: 'CHAR · 18', w: 0.17, h: 0.066 }), new V(0.52, 1.05, 0.23));
+}
+
+/* ---------- Lesson 2: Data element → Table ---------- */
+function buildTable(L) {
+  const G = L.group;
+  const rows = [
+    { f: 'MANDT', key: true, de: 'MANDT', type: 'CLNT', len: '3', meaning: 'Client', pre: true },
+    { f: 'MATNR', key: true, de: 'ZDE_MATNR', type: 'CHAR', len: '18', meaning: 'Material number' },
+    { f: 'MAKTX', key: false, de: 'ZDE_MAKTX', type: 'CHAR', len: '40', meaning: 'Material description' },
+    { f: 'PRICE', key: false, de: 'ZDE_PRICE', type: 'CURR', len: '13,2', meaning: 'Price' },
+  ];
+  let active = false;
+  const tbl = glassCard(0.68, 0.44, C.table.hex); tbl.position.set(0.3, 1.33, -0.16); G.add(tbl);
+  const TW = 0.67, TH = 0.43;
+  const face = textPlane(TW, TH, (ctx, W, H) => {
+    rr(ctx, 2, 2, W - 4, H - 4, 20); ctx.strokeStyle = 'rgba(167,139,250,0.6)'; ctx.lineWidth = 3; ctx.stroke();
+    rr(ctx, 10, 10, W - 20, 90, 16);
+    const hg = ctx.createLinearGradient(0, 0, W, 0); hg.addColorStop(0, 'rgba(139,92,246,0.45)'); hg.addColorStop(1, 'rgba(139,92,246,0.05)');
+    ctx.fillStyle = hg; ctx.fill();
+    ctx.textBaseline = 'alphabetic';
+    ctx.font = `800 44px ${MONO}`; ctx.fillStyle = '#fff'; ctx.fillText('ZMATERIAL', 40, 72);
+    ctx.font = `600 22px ${FONT}`; ctx.fillStyle = '#ddd6fe'; ctx.fillText('Transparent table · SE11', 330, 68);
+    const pill = active ? 'ACTIVE' : 'INACTIVE', pc = active ? '#34d399' : '#fbbf24';
+    ctx.font = `800 22px ${FONT}`; const pw = ctx.measureText(pill).width + 40;
+    rr(ctx, W - 40 - pw, 34, pw, 44, 22); ctx.fillStyle = pc + '33'; ctx.fill(); ctx.strokeStyle = pc; ctx.lineWidth = 2; ctx.stroke();
+    ctx.fillStyle = pc; ctx.fillText(pill, W - 20 - pw, 64);
+    spacing(ctx, '3px'); ctx.font = `700 20px ${FONT}`; ctx.fillStyle = '#94a3b8';
+    ctx.fillText('FIELD', 40, 148); ctx.fillText('KEY', 290, 148); ctx.fillText('DATA ELEMENT', 420, 148); ctx.fillText('DATA TYPE', 840, 148); ctx.fillText('LENGTH', 1080, 148);
+    spacing(ctx, '0px');
+    rows.forEach((r, i) => {
+      const top = 170 + i * 150;
+      rr(ctx, 24, top + 8, W - 48, 134, 14); ctx.fillStyle = i % 2 ? 'rgba(255,255,255,0.035)' : 'rgba(255,255,255,0.065)'; ctx.fill();
+      ctx.font = `700 34px ${MONO}`; ctx.fillStyle = '#e2e8f0'; ctx.fillText(r.f, 40, top + 86);
+      rr(ctx, 300, top + 52, 40, 40, 8); ctx.lineWidth = 2; ctx.strokeStyle = '#a78bfa'; ctx.stroke();
+      if (r.key) { ctx.fillStyle = '#a78bfa'; ctx.fill(); ctx.fillStyle = '#0b1020'; ctx.font = `800 28px ${FONT}`; ctx.fillText('✓', 308, top + 83); }
+      const known = r.pre || r.filled;
+      ctx.font = `700 34px ${MONO}`; ctx.fillStyle = known ? '#34d399' : '#475569';
+      ctx.fillText(known ? r.type : '—', 840, top + 82); ctx.fillText(known ? r.len : '—', 1080, top + 82);
+      if (known && !r.pre) { ctx.font = `500 18px ${FONT}`; ctx.fillStyle = '#64748b'; ctx.fillText('inherited via domain', 840, top + 114); }
+    });
+    ctx.font = `600 22px ${FONT}`; ctx.fillStyle = '#94a3b8'; ctx.fillText('Table field  ←  Data element  ←  Domain', 40, 822);
+    ctx.textAlign = 'right'; ctx.fillStyle = active ? '#34d399' : '#64748b';
+    ctx.fillText(active ? 'Activated ✓  created in database' : 'Type every field to activate', W - 40, 822); ctx.textAlign = 'left';
+  }, 2000);
+  face.position.z = 0.0105; tbl.add(face);
+  const W = TW * 2000, H = TH * 2000;
+  const slotPos = r => new V((600 / W - 0.5) * TW, (0.5 - (170 + r * 150 + 75) / H) * TH, 0.0108);
+  const mandt = makeBlock({ kind: 'de', title: 'MANDT', sub: 'Client · CLNT 3', w: 0.17, h: 0.052, d: 0.02 });
+  mandt.position.copy(slotPos(0)).add(new V(0, 0, 0.01)); tbl.add(mandt);
+  rows.forEach((r, i) => {
+    if (r.pre) return;
+    const sl = makeSlot({ w: 0.19, h: 0.06, accepts: r.de, label: 'Drop data element', idle: C.de.css });
+    sl.position.copy(slotPos(i)); tbl.add(sl);
+    sl.userData.wrongMsg = o => `✗ ${o.userData.title} means "${o.userData.meaning}" — field ${r.f} holds the ${r.meaning.toLowerCase()}.`;
+    sl.userData.onFill = () => { r.filled = true; face.userData.redraw(); };
+  });
+  const mk = (r, x) => {
+    const b = makeBlock({ kind: 'de', title: r.de, sub: `${r.meaning} · ${r.type} ${r.len}`, w: 0.17, h: 0.052, d: 0.02 });
+    b.userData.meaning = r.meaning; addGrabbable(G, b, new V(x, 1.02, 0.23));
+  };
+  mk(rows[3], 0.06); mk(rows[1], 0.3); mk(rows[2], 0.54);
+  caption(G, 'Every table field gets its type from a DATA ELEMENT', C.de.css, new V(0.3, 1.6, -0.14), 0.7);
+  let db = null, flow = null;
+  L.update = (dt, t) => {
+    if (L.completed && !active) {
+      active = true; face.userData.redraw();
+      db = makeDB('ZMATERIAL'); db.position.set(0.88, 1.2, -0.12); db.scale.setScalar(0.001); G.add(db);
+      moveTo(db, { scale: 1, dur: 0.7, ease: easeOutBack });
+      const curve = new THREE.CatmullRomCurve3([new V(0.64, 1.3, -0.14), new V(0.78, 1.38, -0.08), new V(0.88, 1.3, -0.12)]);
+      G.add(glowTube(curve, 0x38bdf8, 0.002)); flow = flowDots(curve, 10, 0x67e8f9, 0.012, 0.5); G.add(flow);
+    }
+    if (db) { db.rotation.y += dt * 0.4; db.userData.recs.forEach((r, i) => r.material.emissiveIntensity = 0.5 + 0.4 * Math.sin(t * 3 + i)); }
+    flow?.userData.tick(t);
+  };
+}
+
+/* ---------- Lesson 3: SELECT → internal table → LOOP ---------- */
+function drawOutput(ctx, W, H, prog, lines) {
+  rr(ctx, 2, 2, W - 4, H - 4, 18); ctx.fillStyle = 'rgba(2,6,23,0.6)'; ctx.fill(); ctx.strokeStyle = 'rgba(52,211,153,0.55)'; ctx.lineWidth = 3; ctx.stroke();
+  rr(ctx, 10, 10, W - 20, 62, 12); ctx.fillStyle = 'rgba(52,211,153,0.18)'; ctx.fill();
+  ctx.textBaseline = 'alphabetic';
+  ctx.font = `800 24px ${FONT}`; ctx.fillStyle = '#6ee7b7'; ctx.fillText('LIST OUTPUT', 28, 52);
+  ctx.font = `600 22px ${MONO}`; ctx.fillStyle = '#a7f3d0'; ctx.textAlign = 'right'; ctx.fillText(prog, W - 28, 52); ctx.textAlign = 'left';
+  ctx.font = `600 ${lines.length > 1 ? 30 : 40}px ${MONO}`; ctx.fillStyle = '#d1fae5';
+  lines.forEach((l, i) => ctx.fillText(l, 32, 130 + i * (lines.length > 1 ? 48 : 60)));
+  if (!lines.length) { ctx.font = `500 24px ${FONT}`; ctx.fillStyle = '#475569'; ctx.fillText('(nothing written yet)', 32, 130); }
+}
+function buildSQL(L) {
+  const G = L.group; L.autoComplete = false; L.total = 2; L.sel = false; L.rowIn = 0; L.cur = null; L.out = []; L.recs = [];
+  const rows = [['M-100', 'Laptop', '999.00'], ['M-200', 'Monitor', '249.00'], ['M-300', 'Keyboard', '49.00']];
+  const fmt = r => `${r[0]}  ${r[1].padEnd(9)}${r[2].padStart(7)}`;
+  const db = makeDB('ZMATERIAL'); db.position.set(-0.17, 1.24, -0.14); G.add(db);
+
+  const code = glassCard(0.5, 0.36, C.itab.hex); code.position.set(0.31, 1.43, -0.17); G.add(code);
+  const codeFace = textPlane(0.49, 0.35, (ctx, W, H) => {
+    rr(ctx, 2, 2, W - 4, H - 4, 18); ctx.strokeStyle = 'rgba(52,211,153,0.5)'; ctx.lineWidth = 3; ctx.stroke();
+    rr(ctx, 10, 10, W - 20, 52, 12); ctx.fillStyle = 'rgba(52,211,153,0.16)'; ctx.fill();
+    ctx.textBaseline = 'middle';
+    ctx.font = `800 22px ${FONT}`; ctx.fillStyle = '#6ee7b7'; ctx.fillText('SE38 · ABAP EDITOR', 26, 37);
+    ctx.font = `600 22px ${MONO}`; ctx.textAlign = 'right'; ctx.fillStyle = '#a7f3d0'; ctx.fillText('Z_MATERIAL_LIST', W - 26, 37); ctx.textAlign = 'left';
+    const L8 = [[1, 105, 'REPORT z_material_list.'], [2, 157, 'DATA: lt_material TYPE TABLE OF zmaterial,'], [3, 209, '      ls_material TYPE zmaterial.'],
+                [4, 280, null], [5, 368, null], [6, 448, '  WRITE: / ls_material-matnr, ls_material-maktx,'], [7, 500, '           ls_material-price.'], [8, 556, 'ENDLOOP.']];
+    for (const [n, y, t] of L8) { ctx.font = `500 22px ${MONO}`; ctx.fillStyle = '#475569'; ctx.fillText(String(n), 26, y); if (t) drawCode(ctx, t, 66, y, 27); }
+    ctx.font = `600 22px ${FONT}`; ctx.fillStyle = L.sel ? '#34d399' : '#64748b';
+    ctx.fillText(L.sel ? `lines( lt_material ) = ${L.rowIn}` : 'lt_material is empty', 26, 640);
+  }, 2000);
+  codeFace.position.z = 0.0105; code.add(codeFace);
+  const py = p => (0.5 - p / 700) * 0.35;
+  const slotA = makeSlot({ w: 0.43, h: 0.04, accepts: 'SELECT', label: 'drop SELECT here', idle: C.code.css });
+  slotA.position.set(0.006, py(280), 0.0108); code.add(slotA);
+  const slotB = makeSlot({ w: 0.43, h: 0.04, accepts: 'LOOP', label: 'drop LOOP AT here', idle: C.code.css });
+  slotB.position.set(0.006, py(368), 0.0108); code.add(slotB);
+  slotB.userData.canAccept = () => L.sel ? true : (slotA.userData.filled ? 'Wait — rows are still arriving…' : 'The internal table is still empty — place the SELECT first!');
+
+  const tray = glassCard(0.46, 0.19, C.itab.hex); tray.position.set(0.31, 1.075, -0.12); G.add(tray);
+  const trayFace = textPlane(0.45, 0.18, (ctx, W, H) => {
+    rr(ctx, 2, 2, W - 4, H - 4, 18); ctx.strokeStyle = 'rgba(52,211,153,0.5)'; ctx.lineWidth = 3; ctx.stroke();
+    ctx.textBaseline = 'middle';
+    ctx.font = `800 30px ${MONO}`; ctx.fillStyle = '#6ee7b7'; ctx.fillText('lt_material', 28, 50);
+    ctx.font = `500 22px ${FONT}`; ctx.fillStyle = '#94a3b8'; ctx.fillText('INTERNAL TABLE · rows in memory', 250, 52);
+    ctx.textAlign = 'right'; ctx.fillStyle = '#34d399'; ctx.font = `700 22px ${FONT}`; ctx.fillText(`${L.rowIn} rows`, W - 28, 52); ctx.textAlign = 'left';
+    [140, 220, 300].forEach((y, i) => {
+      ctx.setLineDash([12, 8]); rr(ctx, 50, y - 33, W - 100, 66, 12); ctx.strokeStyle = 'rgba(52,211,153,0.35)'; ctx.lineWidth = 2; ctx.stroke(); ctx.setLineDash([]);
+      ctx.font = `600 20px ${MONO}`; ctx.fillStyle = '#475569'; ctx.fillText(String(i + 1), 20, y);
+    });
+  }, 2000);
+  trayFace.position.z = 0.0105; tray.add(trayFace);
+  const rowY = [0.02, -0.02, -0.06];
+
+  const wa = glassCard(0.34, 0.09, C.itab.hex); wa.position.set(0.86, 1.12, -0.12); wa.rotation.y = -0.3; G.add(wa);
+  const waFace = textPlane(0.33, 0.08, (ctx, W, H) => {
+    rr(ctx, 2, 2, W - 4, H - 4, 14); ctx.strokeStyle = 'rgba(52,211,153,0.6)'; ctx.lineWidth = 3; ctx.stroke();
+    ctx.textBaseline = 'middle';
+    ctx.font = `800 26px ${MONO}`; ctx.fillStyle = '#6ee7b7'; ctx.fillText('ls_material', 24, 40);
+    ctx.font = `600 18px ${FONT}`; ctx.fillStyle = '#94a3b8'; ctx.textAlign = 'right'; ctx.fillText('WORK AREA · 1 row', W - 24, 40); ctx.textAlign = 'left';
+    ctx.font = `700 26px ${MONO}`; ctx.fillStyle = L.cur ? '#fff' : '#475569'; ctx.fillText(L.cur ? fmt(L.cur) : '(empty)', 24, 112);
+  }, 2000);
+  waFace.position.z = 0.0105; wa.add(waFace);
+  const out = glassCard(0.34, 0.24, C.itab.hex); out.position.set(0.86, 1.43, -0.15); out.rotation.y = -0.3; G.add(out);
+  const outFace = textPlane(0.33, 0.23, (ctx, W, H) => drawOutput(ctx, W, H, 'Z_MATERIAL_LIST', L.out), 2000);
+  outFace.position.z = 0.0105; out.add(outFace);
+
+  addGrabbable(G, makeBlock({ kind: 'code', code: true, tag: 'OPEN SQL', title: 'SELECT * FROM zmaterial INTO TABLE lt_material.', key: 'SELECT', w: 0.42, h: 0.038, d: 0.016 }), new V(0.06, 1.0, 0.24));
+  addGrabbable(G, makeBlock({ kind: 'code', code: true, tag: 'LOOP', title: 'LOOP AT lt_material INTO ls_material.', key: 'LOOP', w: 0.42, h: 0.038, d: 0.016 }), new V(0.6, 1.0, 0.24));
+
+  slotA.userData.onFill = () => {
+    setStatus('SELECT running — rows travel from the database into lt_material…', 'info');
+    db.userData.flash = 1;
+    rows.forEach((r, i) => {
+      const rec = makeBlock({ kind: 'itab', code: true, tag: 'ROW', title: fmt(r), w: 0.38, h: 0.03, d: 0.01 });
+      tray.add(rec);
+      const start = tray.worldToLocal(db.getWorldPosition(new V()));
+      rec.position.copy(start); rec.scale.setScalar(0.2); L.recs.push(rec);
+      flyArc(rec, start, new V(0.005, rowY[i], 0.0105 + 0.006), { dur: 0.9, delay: 0.3 + i * 0.45, lift: new V(0, 0.12, 0.12), done: () => {
+        if (L !== current) return;
+        L.rowIn++; trayFace.userData.redraw(); codeFace.userData.redraw(); sfx('tick');
+        burst(rec.getWorldPosition(new V()), 0x34d399, 25, 0.3);
+        if (L.rowIn === 3) { L.sel = true; codeFace.userData.redraw(); setStatus('✓ 3 rows are now in lt_material. Step 2 — place LOOP AT.', 'good'); }
+      } });
+    });
+  };
+  slotB.userData.onFill = () => {
+    setStatus('LOOP AT: each row is copied into the work area, then written…', 'info');
+    L.recs.forEach((rec, i) => {
+      tween({ dur: 0.01, delay: 0.4 + i * 1.25, update() {}, done: () => {
+        if (L !== current) return;
+        const s = G.worldToLocal(rec.getWorldPosition(new V()));
+        const e = G.worldToLocal(wa.localToWorld(new V(0, -0.012, 0.03)));
+        const cp = rec.clone(); G.add(cp); cp.position.copy(s); cp.rotation.set(0, 0, 0); cp.scale.setScalar(1);
+        rec.userData.pulse = 1;
+        flyArc(cp, s, e, { dur: 0.7, lift: new V(0, 0.08, 0.1), scaleTo: 0.8, done: () => {
+          if (L !== current) return;
+          L.cur = rows[i]; waFace.userData.redraw(); L.out.push(fmt(rows[i])); outFace.userData.redraw();
+          sfx('tick'); burst(wa.getWorldPosition(new V()), 0x34d399, 30, 0.35);
+          moveTo(cp, { scale: 0.001, dur: 0.3, done: () => G.remove(cp) });
+          if (i === 2) setTimeout(() => lessonDone(L), 700);
+        } });
+      } });
+    });
+  };
+  L.update = (dt, t) => {
+    db.userData.flash = Math.max(0, db.userData.flash - dt * 0.6);
+    db.userData.recs.forEach((r, i) => r.material.emissiveIntensity = 0.5 + 0.3 * Math.sin(t * 3 + i) + db.userData.flash * 1.5);
+    L.recs.forEach(r => { r.userData.pulse = Math.max(0, r.userData.pulse - dt * 1.5); r.userData.halo.material.opacity = r.userData.pulse * 0.7; });
+  };
+}
+
+/* ---------- Lesson 4: order the report ---------- */
+function buildReport(L) {
+  const G = L.group; L.autoComplete = false; L.total = 6; L.ran = false; L.state = 'INACTIVE'; L.typed = '';
+  const lines = ['REPORT z_hello_abap.', 'DATA lv_name TYPE string.', "lv_name = 'ABAP World'.", 'IF lv_name IS NOT INITIAL.', "  WRITE: / 'Hello', lv_name.", 'ENDIF.'];
+  const hints = ['every program starts with REPORT.', 'declare a variable before you use it.', 'give the variable a value after declaring it.',
+                 'check the condition before printing.', 'the output goes inside the IF block.', 'every IF needs an ENDIF.'];
+  const ed = glassCard(0.52, 0.46, C.code.hex); ed.position.set(0.27, 1.41, -0.17); G.add(ed);
+  const EW = 0.51, EH = 0.45;
+  const edFace = textPlane(EW, EH, (ctx, W, H) => {
+    rr(ctx, 2, 2, W - 4, H - 4, 18); ctx.strokeStyle = 'rgba(244,114,182,0.55)'; ctx.lineWidth = 3; ctx.stroke();
+    rr(ctx, 10, 10, W - 20, 62, 12); ctx.fillStyle = 'rgba(236,72,153,0.18)'; ctx.fill();
+    ctx.textBaseline = 'middle';
+    ctx.font = `800 24px ${FONT}`; ctx.fillStyle = '#f9a8d4'; ctx.fillText('SE38 · ABAP EDITOR', 28, 42);
+    ctx.font = `600 22px ${MONO}`; ctx.fillStyle = '#fbcfe8'; ctx.fillText('Z_HELLO_ABAP', 300, 42);
+    const ok = L.state !== 'INACTIVE', pc = ok ? '#34d399' : '#fbbf24';
+    ctx.font = `800 20px ${FONT}`; const pw = ctx.measureText(L.state).width + 36;
+    rr(ctx, W - 28 - pw, 22, pw, 40, 20); ctx.fillStyle = pc + '33'; ctx.fill(); ctx.strokeStyle = pc; ctx.lineWidth = 2; ctx.stroke();
+    ctx.fillStyle = pc; ctx.fillText(L.state, W - 10 - pw, 43);
+    for (let r = 0; r < 6; r++) { ctx.font = `600 26px ${MONO}`; ctx.fillStyle = '#64748b'; ctx.fillText(String(r + 1), 50, 150 + r * 108); }
+    ctx.font = `600 22px ${FONT}`; ctx.fillStyle = '#94a3b8'; ctx.fillText('declare  →  assign  →  decide  →  output', 50, 838);
+  }, 2000);
+  edFace.position.z = 0.0105; ed.add(edFace);
+  let placedLines = 0;
+  const exec = makeButton('▶  Execute (F8)', 0.22, 0.055, () => {
+    if (L.ran) return; L.ran = true; L.state = 'ACTIVE ✓'; edFace.userData.redraw();
+    exec.userData.pulse = false; exec.userData.disabled = true; exec.userData.redrawFace();
+    setStatus('Running Z_HELLO_ABAP…', 'info');
+    L.typing = { text: 'Hello ABAP World', i: 0, acc: 0 };
+  }, { css: '#34d399' });
+  exec.userData.disabled = true; exec.userData.redrawFace();
+  exec.position.set(0.27, 1.125, -0.14); G.add(exec); lessonClickables.push(exec);
+  for (let r = 0; r < 6; r++) {
+    const sl = makeSlot({ w: 0.42, h: 0.044, accepts: 'L' + r, label: `line ${r + 1}`, idle: C.code.css });
+    sl.position.set((540 / (EW * 2000) - 0.5) * EW, (0.5 - (150 + r * 108) / (EH * 2000)) * EH, 0.0108); ed.add(sl);
+    sl.userData.wrongMsg = () => `✗ That's not line ${r + 1}. Hint: ${hints[r]}`;
+    sl.userData.onFill = () => {
+      placedLines++;
+      if (placedLines === 6) { exec.userData.disabled = false; exec.userData.pulse = true; exec.userData.redrawFace(); setStatus('All 6 lines are in order — press ▶ Execute (F8)!', 'good'); }
+    };
+  }
+  const spots = [[0.05, 0.97], [0.5, 0.97], [0.05, 1.05], [0.5, 1.05], [0.05, 1.13], [0.5, 1.13]];
+  [2, 5, 0, 4, 1, 3].forEach((li, k) => addGrabbable(G,
+    makeBlock({ kind: 'code', code: true, tag: 'ABAP', title: lines[li], key: 'L' + li, w: 0.4, h: 0.04, d: 0.016 }),
+    new V(spots[k][0], spots[k][1], 0.25 + (k % 2) * 0.02), -0.42));
+  const out = glassCard(0.32, 0.22, C.itab.hex); out.position.set(0.82, 1.41, -0.15); out.rotation.y = -0.3; G.add(out);
+  const outFace = textPlane(0.31, 0.21, (ctx, W, H) => drawOutput(ctx, W, H, 'Z_HELLO_ABAP', L.typed ? [L.typed] : []), 2000);
+  outFace.position.z = 0.0105; out.add(outFace);
+  L.update = (dt) => {
+    const ty = L.typing; if (!ty || ty.i >= ty.text.length) return;
+    ty.acc += dt;
+    while (ty.acc > 0.07 && ty.i < ty.text.length) { ty.acc -= 0.07; ty.i++; if (ty.i % 2) sfx('tick'); }
+    L.typed = ty.text.slice(0, ty.i); outFace.userData.redraw();
+    if (ty.i >= ty.text.length) { burst(out.getWorldPosition(new V()), 0x34d399, 60, 0.5); setTimeout(() => lessonDone(L), 500); }
+  };
+}
+
+/* ---------- Lesson 5: recap ---------- */
+function buildRecap(L) {
+  const G = L.group; L.autoComplete = false; L.total = 0;
+  const nodes = [['domain', 'Domain', 'type · length'], ['de', 'Data Element', 'meaning · labels'], ['table', 'Table Field', 'SE11 table'],
+                 ['code', 'SELECT', 'Open SQL'], ['itab', 'Internal Table', 'rows in memory'], ['itab', 'Work Area', 'LOOP AT … INTO'], ['code', 'WRITE', 'list output']];
+  const pts = [], blocks = [];
+  nodes.forEach((n, i) => {
+    const a = i / (nodes.length - 1);
+    const p = new V(-0.17 + a * 1.0, 1.33 + Math.sin(a * Math.PI * 2) * 0.07, -0.16 - Math.sin(a * Math.PI) * 0.12);
+    const b = makeBlock({ kind: n[0], title: n[1], sub: n[2], w: 0.15, h: 0.062, d: 0.022, tag: `STEP ${i + 1}` });
+    b.position.copy(p); b.rotation.y = -(p.x - 0.33) * 0.5; b.scale.setScalar(0.001); G.add(b);
+    moveTo(b, { scale: 1, delay: 0.25 + i * 0.12, dur: 0.5, ease: easeOutBack });
+    b.userData.by = p.y; blocks.push(b); pts.push(p.clone().add(new V(0, 0, -0.025)));
+  });
+  const curve = new THREE.CatmullRomCurve3(pts);
+  G.add(glowTube(curve, 0xa78bfa, 0.003));
+  const flow = flowDots(curve, 70, 0xc4b5fd, 0.014, 0.08); G.add(flow);
+  const title = textPlane(0.8, 0.09, (ctx, W, H) => {
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.font = `800 ${H * 0.5}px ${FONT}`;
+    const gr = ctx.createLinearGradient(0, 0, W, 0); gr.addColorStop(0.15, '#fbbf24'); gr.addColorStop(0.5, '#22d3ee'); gr.addColorStop(0.85, '#f472b6');
+    ctx.fillStyle = gr; ctx.fillText('You know the ABAP backbone', W / 2, H / 2);
+  });
+  title.position.set(0.33, 1.58, -0.2); G.add(title);
+  caption(G, 'Next in a real system:  SE11 → SE38 → F8 → /h debug → transport', '#c4b5fd', new V(0.33, 1.16, -0.1), 0.8);
+  L.update = (dt, t) => { flow.userData.tick(t); blocks.forEach((b, i) => b.position.y = b.userData.by + Math.sin(t * 1.4 + i * 0.8) * 0.008); };
+  setTimeout(() => lessonDone(L), 1200);
+}
+
+/* ---------------------------------------------------------------
+   XR session handling
+---------------------------------------------------------------- */
+const btnAR = document.getElementById('btnAR'), btnVR = document.getElementById('btnVR'), msg = document.getElementById('msg'), hud = document.getElementById('hud');
+let recenterIn = 0, xrMode = null;
+if ('xr' in navigator) {
+  navigator.xr.isSessionSupported('immersive-ar').then(ok => {
+    btnAR.disabled = !ok;
+    if (!ok) msg.textContent = 'Passthrough mixed reality is not available in this browser. Open this page in the Meta Quest Browser (served over HTTPS).';
+  }).catch(() => {});
+  navigator.xr.isSessionSupported('immersive-vr').then(ok => { btnVR.hidden = !ok; }).catch(() => {});
+} else {
+  msg.textContent = 'WebXR not available here — desktop preview only. Open on Meta Quest Browser over HTTPS for mixed reality.';
+}
+async function startXR(mode) {
+  sfx('click');
+  try {
+    const session = await navigator.xr.requestSession(mode, { requiredFeatures: ['local-floor'], optionalFeatures: ['hand-tracking', 'bounded-floor'] });
+    xrMode = mode;
+    await renderer.xr.setSession(session);
+  } catch (e) { msg.textContent = 'Could not start XR: ' + e.message; }
+}
+btnAR.onclick = () => startXR('immersive-ar');
+btnVR.onclick = () => startXR('immersive-vr');
+renderer.xr.addEventListener('sessionstart', () => {
+  hud.style.display = 'none';
+  if (xrMode === 'immersive-ar') { scene.background = null; desktopOnly.visible = false; }
+  recenterIn = 12;
+});
+renderer.xr.addEventListener('sessionend', () => {
+  hud.style.display = ''; scene.background = bgTex; desktopOnly.visible = true;
+  world.position.set(0, 0, -0.9); world.rotation.set(0, 0, 0);
+});
+function recenter() {
+  const cam = renderer.xr.getCamera();
+  cam.getWorldPosition(v1); cam.getWorldDirection(v2); v2.y = 0;
+  if (v2.lengthSq() < 1e-4) v2.set(0, 0, -1);
+  v2.normalize();
+  world.position.set(v1.x + v2.x * 0.95, THREE.MathUtils.clamp(v1.y - 1.62, -0.55, 0.25), v1.z + v2.z * 0.95);
+  world.rotation.set(0, Math.atan2(-v2.x, -v2.z), 0);
+  burst(world.localToWorld(new V(0.2, 1.3, -0.1)), 0x818cf8, 60, 0.5);
+}
+
+addEventListener('resize', () => { camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); renderer.setSize(innerWidth, innerHeight); });
+
+/* ---------------------------------------------------------------
+   Main loop
+---------------------------------------------------------------- */
+goTo(0);
+const clock = new THREE.Clock();
+renderer.setAnimationLoop(() => {
+  const dt = Math.min(clock.getDelta(), 0.05), t = clock.elapsedTime;
+  if (renderer.xr.isPresenting && recenterIn > 0 && --recenterIn === 0) recenter();
+  if (!renderer.xr.isPresenting) controls.update();
+  updateTweens(dt);
+  updateInputs();
+  updateHover(dt, t);
+  updateSlots(dt, t);
+  updateBursts(dt);
+  current?.update?.(dt, t);
+  renderer.render(scene, camera);
+});
+</script>
+</body>
+</html>
