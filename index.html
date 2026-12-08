@@ -35,7 +35,7 @@
 </head>
 <body>
 <div id="hud">
-  <h1>SAP ABAP · Mixed Reality Lab <small style="font-size:12px;opacity:.7">v4</small></h1>
+  <h1>SAP ABAP · Mixed Reality Lab <small style="font-size:12px;opacity:.7">v5</small></h1>
   <p>Learn ABAP basics with your hands: grab Dictionary objects and code blocks floating in your room and snap them into place.
      Built for Meta Quest 3 / 3S / Pro passthrough (controllers or hand tracking).<br>
      <b>Desktop preview:</b> drag blocks with the mouse (scroll while dragging = push/pull), drag empty space to orbit, ← → to switch lessons.</p>
@@ -577,13 +577,14 @@ function glowSprite(color, size) {
 const inputs = [];
 for (let i = 0; i < 2; i++) {
   const ctrl = renderer.xr.getController(i), grip = renderer.xr.getControllerGrip(i), hand = renderer.xr.getHand(i);
-  grip.add(ctrlFactory.createControllerModel(grip));
+  const ctrlModel = ctrlFactory.createControllerModel(grip); grip.add(ctrlModel);
   const ray = makeRay(); ray.visible = false; ctrl.add(ray);
   const cursor = glowSprite(0xa5b4fc, 0.03); cursor.visible = false;
   const tipI = glowSprite(0x67e8f9, 0.022), tipT = glowSprite(0x67e8f9, 0.018); tipI.visible = tipT.visible = false;
   const anchor = new THREE.Object3D();
   scene.add(ctrl, grip, hand, cursor, tipI, tipT, anchor);
-  const s = { i, ctrl, grip, hand, ray, cursor, tipI, tipT, anchor, source: null, isHand: false, held: null, via: null,
+  tipI.material.depthTest = tipT.material.depthTest = false; tipI.renderOrder = tipT.renderOrder = 998;
+  const s = { i, ctrl, grip, hand, ray, cursor, tipI, tipT, anchor, ctrlModel, source: null, isHand: false, held: null, via: null,
               idx: new V(), thumb: new V(), pinch: new V(), tmp: new V(), pokeTarget: null };
   ctrl.addEventListener('connected', e => { s.source = e.data; s.isHand = !!e.data.hand; });
   ctrl.addEventListener('disconnected', () => { if (s.held) release(s); s.source = null; ray.visible = false; });
@@ -592,6 +593,89 @@ for (let i = 0; i < 2; i++) {
   ctrl.addEventListener('squeezestart', () => onGrabStart(s, 'squeeze'));
   ctrl.addEventListener('squeezeend', () => onGrabEnd(s, 'squeeze'));
   inputs.push(s);
+}
+
+/* ---------------------------------------------------------------
+   Hand occlusion: invisible "depth-only" copies of your tracked hands.
+   They write depth but no colour, so in passthrough your real hand
+   shows through wherever it is in front of virtual content.
+   In VR mode they are drawn as soft ghost hands instead.
+---------------------------------------------------------------- */
+const FINGERS = ['index-finger', 'middle-finger', 'ring-finger', 'pinky-finger'];
+const HAND_JOINTS = ['wrist', 'thumb-metacarpal', 'thumb-phalanx-proximal', 'thumb-phalanx-distal', 'thumb-tip',
+  ...FINGERS.flatMap(f => [`${f}-metacarpal`, `${f}-phalanx-proximal`, `${f}-phalanx-intermediate`, `${f}-phalanx-distal`, `${f}-tip`])];
+const HAND_BONES = [   // [from, to, fixed radius or 0 = use joint radius]
+  ['wrist', 'thumb-metacarpal', 0.02], ['thumb-metacarpal', 'thumb-phalanx-proximal', 0.016],
+  ['thumb-phalanx-proximal', 'thumb-phalanx-distal', 0], ['thumb-phalanx-distal', 'thumb-tip', 0],
+  ...FINGERS.flatMap(f => [
+    ['wrist', `${f}-metacarpal`, 0.02], [`${f}-metacarpal`, `${f}-phalanx-proximal`, 0.017],
+    [`${f}-phalanx-proximal`, `${f}-phalanx-intermediate`, 0], [`${f}-phalanx-intermediate`, `${f}-phalanx-distal`, 0], [`${f}-phalanx-distal`, `${f}-tip`, 0]]),
+  // palm webbing
+  ['index-finger-phalanx-proximal', 'middle-finger-phalanx-proximal', 0.015], ['middle-finger-phalanx-proximal', 'ring-finger-phalanx-proximal', 0.015],
+  ['ring-finger-phalanx-proximal', 'pinky-finger-phalanx-proximal', 0.014], ['index-finger-metacarpal', 'pinky-finger-metacarpal', 0.02],
+  ['thumb-metacarpal', 'index-finger-phalanx-proximal', 0.012], ['thumb-phalanx-proximal', 'index-finger-metacarpal', 0.014],
+];
+const OCC_INFLATE = 1.12;   // slightly larger than the real hand so no edge of it peeks behind the UI
+const occMat = new THREE.MeshBasicMaterial({ colorWrite: false });
+const ghostMat = new THREE.MeshPhysicalMaterial({ color: 0xa5b4fc, transparent: true, opacity: 0.32, roughness: 0.35, clearcoat: 1, emissive: 0x4f46e5, emissiveIntensity: 0.25 });
+const UP = new V(0, 1, 0), _m = new THREE.Matrix4(), _q = new THREE.Quaternion(), _s = new V(), _a = new V(), _b = new V(), _d = new V();
+function makeOccluder() {
+  const g = new THREE.Group(); g.visible = false; scene.add(g);
+  const spheres = new THREE.InstancedMesh(new THREE.SphereGeometry(1, 18, 12), occMat, HAND_JOINTS.length + 1);
+  const bones = new THREE.InstancedMesh(new THREE.CylinderGeometry(1, 1, 1, 14, 1, true), occMat, HAND_BONES.length);
+  const arm = new THREE.Mesh(new THREE.CylinderGeometry(0.042, 0.03, 1, 20), occMat);   // forearm, tapers to the wrist
+  const fist = new THREE.Mesh(new THREE.SphereGeometry(1, 24, 16), occMat);              // approximate hand around a controller
+  for (const m of [spheres, bones, arm, fist]) { m.frustumCulled = false; m.renderOrder = -10; g.add(m); }
+  // start every instance at zero size, so untracked joints never leave a stray mask in the room
+  const zero = new THREE.Matrix4().makeScale(0, 0, 0);
+  for (let k = 0; k < spheres.count; k++) spheres.setMatrixAt(k, zero);
+  for (let k = 0; k < bones.count; k++) bones.setMatrixAt(k, zero);
+  return { g, spheres, bones, arm, fist, pos: {} };
+}
+const occluders = inputs.map(() => makeOccluder());
+function setOccluderLook(ghost) {
+  for (const o of occluders) for (const m of [o.spheres, o.bones, o.arm, o.fist]) m.material = ghost ? ghostMat : occMat;
+}
+function updateOccluders() {
+  inputs.forEach((s, i) => {
+    const o = occluders[i];
+    o.g.visible = false;
+    if (!renderer.xr.isPresenting || !s.source) return;
+    if (s.isHand) {
+      const J = s.hand.joints || {}, wr = J['wrist'];
+      if (!wr || !wr.visible) return;
+      o.g.visible = true; o.arm.visible = true; o.spheres.visible = o.bones.visible = true; o.fist.visible = false;
+      HAND_JOINTS.forEach((n, k) => {
+        const j = J[n]; if (!j) return;
+        const p = (o.pos[n] ||= new V()); j.getWorldPosition(p);
+        const r = (j.jointRadius || 0.009) * OCC_INFLATE;
+        o.spheres.setMatrixAt(k, _m.compose(p, _q.identity(), _s.setScalar(n === 'wrist' ? 0.026 : r)));
+      });
+      HAND_BONES.forEach(([fa, fb, fr], k) => {
+        const pa = o.pos[fa], pb = o.pos[fb]; if (!pa || !pb) return;
+        const ja = J[fa], jb = J[fb];
+        const r = fr ? fr * OCC_INFLATE : Math.max(ja?.jointRadius || 0.009, jb?.jointRadius || 0.009) * OCC_INFLATE;
+        _d.subVectors(pb, pa); const len = Math.max(_d.length(), 1e-4);
+        _q.setFromUnitVectors(UP, _d.normalize());
+        o.bones.setMatrixAt(k, _m.compose(_a.addVectors(pa, pb).multiplyScalar(0.5), _q, _s.set(r, len, r)));
+      });
+      // forearm: from the wrist away from the knuckles, about 25 cm long
+      const w = o.pos['wrist'], mid = o.pos['middle-finger-phalanx-proximal'];
+      if (w && mid) {
+        _d.subVectors(w, mid).normalize();
+        o.arm.quaternion.setFromUnitVectors(UP, _d);
+        o.arm.position.copy(w).addScaledVector(_d, 0.125); o.arm.scale.set(1, 0.25, 1);
+      }
+      // the extra sphere sits at the palm centre to close any gap
+      if (w && mid) o.spheres.setMatrixAt(HAND_JOINTS.length, _m.compose(_b.lerpVectors(w, mid, 0.55), _q.identity(), _s.setScalar(0.03)));
+      o.spheres.instanceMatrix.needsUpdate = true; o.bones.instanceMatrix.needsUpdate = true;
+    } else {
+      // holding a controller: hide the fingers, show a fist-sized volume around the grip
+      o.g.visible = true; o.spheres.visible = o.bones.visible = o.arm.visible = false; o.fist.visible = true;
+      s.grip.getWorldPosition(o.fist.position); s.grip.getWorldQuaternion(o.fist.quaternion);
+      o.fist.scale.set(0.045, 0.05, 0.065);
+    }
+  });
 }
 function handPoints(s) {
   const j = s.hand.joints || {};
@@ -762,7 +846,7 @@ function drawPanel(ctx, W, H) {
   ctx.strokeStyle = bd; ctx.lineWidth = 4; ctx.stroke();
   ctx.textBaseline = 'alphabetic';
   let y = 78;
-  spacing(ctx, '5px'); ctx.font = `700 22px ${FONT}`; ctx.fillStyle = '#a5b4fc'; ctx.fillText('SAP ABAP · MIXED REALITY LAB · v4', pad, y); spacing(ctx, '0px');
+  spacing(ctx, '5px'); ctx.font = `700 22px ${FONT}`; ctx.fillStyle = '#a5b4fc'; ctx.fillText('SAP ABAP · MIXED REALITY LAB · v5', pad, y); spacing(ctx, '0px');
   sib.forEach((x, i) => {
     ctx.beginPath(); ctx.arc(W - pad - (sib.length - 1 - i) * 30, y - 8, i === part ? 10 : 7, 0, Math.PI * 2);
     ctx.fillStyle = doneSet.has(lessons.indexOf(x)) ? '#34d399' : (i === part ? ac : 'rgba(148,163,184,0.35)'); ctx.fill();
@@ -1839,7 +1923,10 @@ btnAR.onclick = () => startXR('immersive-ar');
 btnVR.onclick = () => startXR('immersive-vr');
 renderer.xr.addEventListener('sessionstart', () => {
   hud.style.display = 'none';
-  if (xrMode === 'immersive-ar') { scene.background = null; desktopOnly.visible = false; }
+  const ar = xrMode === 'immersive-ar';
+  if (ar) { scene.background = null; desktopOnly.visible = false; }
+  setOccluderLook(!ar);                                 // MR: invisible hand masks · VR: ghost hands
+  inputs.forEach(s => s.ctrlModel.visible = !ar);      // in MR you already see your real controllers
   recenterIn = 12;
 });
 renderer.xr.addEventListener('sessionend', () => {
@@ -1870,6 +1957,7 @@ renderer.setAnimationLoop(() => {
   if (!renderer.xr.isPresenting) controls.update();
   updateTweens(dt);
   updateInputs();
+  updateOccluders();
   updateHover(dt, t);
   updateSlots(dt, t);
   updateBursts(dt);
