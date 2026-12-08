@@ -46,6 +46,15 @@
   <div id="msg"></div>
 </div>
 
+<script>
+  // Show any startup error on the page itself, so problems are visible inside the headset browser.
+  (function () {
+    function show(t) { var m = document.getElementById('msg'); if (m) { m.style.color = '#f87171'; m.textContent = 'Error: ' + t; } }
+    window.addEventListener('error', function (e) { show(e.message || (e.target && e.target.src ? 'could not load ' + e.target.src : 'unknown')); }, true);
+    window.addEventListener('unhandledrejection', function (e) { show((e.reason && e.reason.message) || String(e.reason)); });
+    document.getElementById('msg').textContent = 'Loading 3D scene…';
+  })();
+</script>
 <script type="module">
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
@@ -727,6 +736,7 @@ addEventListener('keydown', e => { if (e.key === 'ArrowRight') goTo(UI.idx + 1);
 /* ---------------------------------------------------------------
    Info panel (UI)
 ---------------------------------------------------------------- */
+let lessons = [];   // filled in below; declared early because the info panel draws before the lessons exist
 const UI = { idx: 0, title: '', body: '', task: '', status: '', kind: 'info' };
 const ui = new THREE.Group(); ui.position.set(-0.62, 1.32, 0.02); ui.rotation.y = 0.5; world.add(ui);
 const panel = glassCard(0.54, 0.66, 0x6366f1, 0.02, 0.82); ui.add(panel);
@@ -774,7 +784,7 @@ const reBtn = makeButton('↻  Recenter', 0.155, 0.06, () => {
 /* ---------------------------------------------------------------
    Lessons
 ---------------------------------------------------------------- */
-const lessons = [
+lessons = [
   { accent: '#818cf8', title: 'The ABAP Mind Map', build: buildMindMap,
     body: "ABAP (Advanced Business Application Programming) is SAP's language for business logic. Before writing code, see the big picture: six pillars every ABAP developer uses daily, branching out from the glowing core.",
     task: 'Point and pinch (or pull the trigger / tap) on each branch card to open it. Explore all 6 — or press Next any time.',
@@ -1217,12 +1227,20 @@ function buildRecap(L) {
 ---------------------------------------------------------------- */
 const btnAR = document.getElementById('btnAR'), btnVR = document.getElementById('btnVR'), msg = document.getElementById('msg'), hud = document.getElementById('hud');
 let recenterIn = 0, xrMode = null;
-if ('xr' in navigator) {
-  navigator.xr.isSessionSupported('immersive-ar').then(ok => {
-    btnAR.disabled = !ok;
-    if (!ok) msg.textContent = 'Passthrough mixed reality is not available in this browser. Open this page in the Meta Quest Browser (served over HTTPS).';
-  }).catch(() => {});
-  navigator.xr.isSessionSupported('immersive-vr').then(ok => { btnVR.hidden = !ok; }).catch(() => {});
+msg.textContent = '';
+if (!window.isSecureContext) {
+  msg.textContent = 'This page must be opened over https:// for WebXR to work.';
+} else if ('xr' in navigator) {
+  Promise.all([
+    navigator.xr.isSessionSupported('immersive-ar').catch(() => false),
+    navigator.xr.isSessionSupported('immersive-vr').catch(() => false),
+  ]).then(([ar, vr]) => {
+    btnVR.hidden = !vr;
+    // Enable the MR button whenever the headset supports any immersive mode; requestSession gives the real answer.
+    btnAR.disabled = !(ar || vr);
+    if (!ar && vr) msg.textContent = 'This browser reports no passthrough support. Try Enter Mixed Reality anyway, or use Enter VR.';
+    if (!ar && !vr) msg.textContent = 'No WebXR headset detected — desktop preview only. Open this page in the Meta Quest Browser.';
+  });
 } else {
   msg.textContent = 'WebXR not available here — desktop preview only. Open on Meta Quest Browser over HTTPS for mixed reality.';
 }
