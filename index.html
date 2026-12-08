@@ -81,6 +81,8 @@ const C = {
   table:  { hex: 0x8b5cf6, css: '#a78bfa', tag: 'TABLE' },
   code:   { hex: 0xec4899, css: '#f472b6', tag: 'ABAP' },
   itab:   { hex: 0x10b981, css: '#34d399', tag: 'INTERNAL TABLE' },
+  bp:     { hex: 0xef4444, css: '#f87171', tag: 'BREAKPOINT' },
+  sys:    { hex: 0x3b82f6, css: '#60a5fa', tag: 'SYSTEM' },
 };
 const GREEN = new THREE.Color(0x34d399), AMBER = new THREE.Color(0xfbbf24), RED = new THREE.Color(0xf43f5e);
 const SNAP = 0.12;
@@ -195,7 +197,7 @@ function textPlane(wm, hm, draw, ppm = 2200) {
   mesh.userData.redraw(draw);
   return mesh;
 }
-const KW = new Set(['REPORT','DATA','TYPE','TABLE','OF','SELECT','FROM','INTO','LOOP','AT','ENDLOOP','WRITE','IF','IS','NOT','INITIAL','ENDIF','TYPES']);
+const KW = new Set(['REPORT','DATA','TYPE','TABLE','OF','SELECT','FROM','INTO','LOOP','AT','ENDLOOP','WRITE','IF','IS','NOT','INITIAL','ENDIF','TYPES','DECIMALS','VALUE','CALL','FUNCTION','EXPORTING','IMPORTING','RETURNING','CLASS','DEFINITION','PUBLIC','PRIVATE','SECTION','METHODS','ENDCLASS','APPEND','TO','READ','INDEX','WHERE','BEGIN','END','ENDLOOP']);
 function drawCode(ctx, text, x, y, size) {
   ctx.font = `600 ${size}px ${MONO}`;
   const parts = text.split(/('[^']*'|\s+|[.,:\/*=@])/).filter(p => p);
@@ -736,14 +738,23 @@ addEventListener('keydown', e => { if (e.key === 'ArrowRight') goTo(UI.idx + 1);
 /* ---------------------------------------------------------------
    Info panel (UI)
 ---------------------------------------------------------------- */
-let lessons = [];   // filled in below; declared early because the info panel draws before the lessons exist
+let lessons = [];
+const TOPICS = [
+  { name: 'ABAP Dictionary', col: '#fbbf24' }, { name: 'Data & Types', col: '#22d3ee' }, { name: 'Open SQL', col: '#34d399' },
+  { name: 'Program Flow', col: '#f472b6' }, { name: 'Modularization', col: '#a78bfa' }, { name: 'Tools & Debug', col: '#60a5fa' },
+];
+let selectedTopic = null;
+const doneSet = new Set();
+function lessonsOf(t) { return lessons.filter(x => x.topic === t); }   // filled in below; declared early because the info panel draws before the lessons exist
 const UI = { idx: 0, title: '', body: '', task: '', status: '', kind: 'info' };
 const ui = new THREE.Group(); ui.position.set(-0.62, 1.32, 0.02); ui.rotation.y = 0.5; world.add(ui);
 const panel = glassCard(0.54, 0.66, 0x6366f1, 0.02, 0.82); ui.add(panel);
 const panelFace = textPlane(0.53, 0.65, drawPanel, 2000); panelFace.position.z = 0.0105; ui.add(panelFace);
 function setStatus(text, kind = 'info') { UI.status = text; UI.kind = kind; panelFace.userData.redraw(); }
 function drawPanel(ctx, W, H) {
-  const L = lessons[UI.idx]; const ac = L ? L.accent : '#818cf8'; const n = lessons.length; const pad = 58;
+  const L = lessons[UI.idx]; const ac = L ? L.accent : '#818cf8'; const pad = 58;
+  const inTopic = L && L.topic >= 0 && L.topic < TOPICS.length;
+  const sib = inTopic ? lessonsOf(L.topic) : [], part = sib.indexOf(L);
   rr(ctx, 3, 3, W - 6, H - 6, 22);
   const bg = ctx.createLinearGradient(0, 0, 0, H); bg.addColorStop(0, 'rgba(30,27,75,0.5)'); bg.addColorStop(1, 'rgba(2,6,23,0.25)');
   ctx.fillStyle = bg; ctx.fill();
@@ -752,12 +763,13 @@ function drawPanel(ctx, W, H) {
   ctx.textBaseline = 'alphabetic';
   let y = 78;
   spacing(ctx, '5px'); ctx.font = `700 22px ${FONT}`; ctx.fillStyle = '#a5b4fc'; ctx.fillText('SAP ABAP · MIXED REALITY LAB', pad, y); spacing(ctx, '0px');
-  for (let i = 0; i < n; i++) {
-    ctx.beginPath(); ctx.arc(W - pad - (n - 1 - i) * 30, y - 8, i === UI.idx ? 10 : 7, 0, Math.PI * 2);
-    ctx.fillStyle = (i < UI.idx || (i === UI.idx && L?.completed)) ? '#34d399' : (i === UI.idx ? ac : 'rgba(148,163,184,0.35)'); ctx.fill();
-  }
+  sib.forEach((x, i) => {
+    ctx.beginPath(); ctx.arc(W - pad - (sib.length - 1 - i) * 30, y - 8, i === part ? 10 : 7, 0, Math.PI * 2);
+    ctx.fillStyle = doneSet.has(lessons.indexOf(x)) ? '#34d399' : (i === part ? ac : 'rgba(148,163,184,0.35)'); ctx.fill();
+  });
   y += 72; spacing(ctx, '4px'); ctx.font = `800 24px ${FONT}`; ctx.fillStyle = ac;
-  ctx.fillText(UI.idx === 0 ? 'START HERE' : (UI.idx === n - 1 ? 'RECAP' : `LESSON ${UI.idx} OF ${n - 2}`), pad, y); spacing(ctx, '0px');
+  const head = !L ? '' : L.topic < 0 ? 'START HERE · MIND MAP' : !inTopic ? 'RECAP' : `${TOPICS[L.topic].name.toUpperCase()} · PART ${part + 1} OF ${sib.length}`;
+  fitFont(ctx, head, 800, 24, FONT, W - 2 * pad); ctx.fillText(head, pad, y); spacing(ctx, '0px');
   y += 74; ctx.font = `800 56px ${FONT}`; ctx.fillStyle = '#fff';
   for (const line of wrapLines(ctx, UI.title, W - 2 * pad)) { ctx.fillText(line, pad, y); y += 66; }
   y -= 20; const dg = ctx.createLinearGradient(pad, 0, W - pad, 0); dg.addColorStop(0, ac); dg.addColorStop(1, 'rgba(255,255,255,0)');
@@ -774,74 +786,129 @@ function drawPanel(ctx, W, H) {
   rr(ctx, pad, sy, W - 2 * pad, sh, Math.min(22, sh / 2)); ctx.fillStyle = col + '22'; ctx.fill(); ctx.strokeStyle = col + 'aa'; ctx.lineWidth = 2; ctx.stroke();
   ctx.fillStyle = col; let y2 = sy + 47; for (const l of sl) { ctx.fillText(l, pad + 28, y2); y2 += 40; }
 }
-const backBtn = makeButton('◀  Back', 0.155, 0.06, () => goTo(UI.idx - 1));
-const nextBtn = makeButton('Next  ▶', 0.155, 0.06, () => goTo(UI.idx === lessons.length - 1 ? 0 : UI.idx + 1), { css: '#34d399' });
-const reBtn = makeButton('↻  Recenter', 0.155, 0.06, () => {
-  if (renderer.xr.isPresenting) recenterIn = 1; else setStatus('Recenter works inside the headset.', 'info');
+const backBtn = makeButton('◀  Back', 0.122, 0.06, () => goTo(UI.idx - 1));
+const mapBtn = makeButton('⌂  Map', 0.122, 0.06, () => goTo(0), { css: '#a78bfa' });
+const nextBtn = makeButton('Next  ▶', 0.122, 0.06, () => onNext(), { css: '#34d399' });
+const reBtn = makeButton('↻  Center', 0.122, 0.06, () => {
+  if (renderer.xr.isPresenting) startRecenterCountdown(); else setStatus('Recenter works inside the headset.', 'info');
 }, { css: '#22d3ee' });
-[backBtn, nextBtn, reBtn].forEach((b, i) => { b.position.set(-0.175 + i * 0.175, -0.375, 0.004); ui.add(b); uiClickables.push(b); });
+[backBtn, mapBtn, nextBtn, reBtn].forEach((b, i) => { b.position.set(-0.2025 + i * 0.135, -0.375, 0.004); ui.add(b); uiClickables.push(b); });
 
 /* ---------------------------------------------------------------
    Lessons
 ---------------------------------------------------------------- */
 lessons = [
-  { accent: '#818cf8', title: 'The ABAP Mind Map', build: buildMindMap,
-    body: "ABAP (Advanced Business Application Programming) is SAP's language for business logic. Before writing code, see the big picture: six pillars every ABAP developer uses daily, branching out from the glowing core.",
-    task: 'Point and pinch (or pull the trigger / tap) on each branch card to open it. Explore all 6 — or press Next any time.',
-    status0: '0 / 6 branches explored', done: '✓ All 6 pillars explored — press Next ▶' },
-  { accent: '#fbbf24', title: 'Domain → Data Element', build: buildDomain,
+  { topic: -1, accent: '#818cf8', title: 'The ABAP Mind Map', build: buildMindMap,
+    body: "ABAP (Advanced Business Application Programming) is SAP's language for business logic. The glowing core branches into six pillars every ABAP developer uses daily. Every pillar has its own hands-on tutorial.",
+    task: 'Point and pinch (trigger / tap) on a branch card to choose a topic, then press Start ▶ on this panel.',
+    status0: 'Choose a branch to begin', done: '' },
+
+  /* ---- 0 · ABAP Dictionary ---- */
+  { topic: 0, accent: '#fbbf24', title: 'Domain → Data Element', build: buildDomain,
     body: 'In the ABAP Dictionary (SE11) a DOMAIN stores the technical definition: data type, length, decimals, allowed values. A DATA ELEMENT gives it business meaning (field labels, F1 help) and points to exactly one domain. One domain can serve many data elements.',
     task: 'Grab each orange DOMAIN and drop it into the cyan DATA ELEMENT that needs it. Check type and length!',
     status0: 'Grab a domain to begin', done: '✓ Technical (domain) + meaning (data element) = reusable field definition. Press Next ▶' },
-  { accent: '#22d3ee', title: 'Data Element → Table Field', build: buildTable,
+  { topic: 0, accent: '#22d3ee', title: 'Data Element → Table Field', build: buildTable,
     body: 'A transparent table in SE11 is a list of fields. Every field is typed by a data element, so its type and length flow in from the domain behind it. MANDT (client) is always the first key field and is already there.',
     task: 'Grab the cyan DATA ELEMENTS and drop each into the matching field row of table ZMATERIAL. Watch Data Type and Length fill in.',
     status0: '0 / 3 fields typed', done: '✓ Table activated — SAP created ZMATERIAL in the database. Press Next ▶' },
-  { accent: '#34d399', title: 'SELECT → Internal Table → LOOP', build: buildSQL,
+
+  /* ---- 1 · Data & Types ---- */
+  { topic: 1, accent: '#22d3ee', title: 'Elementary Data Types', build: buildTypes,
+    body: 'DATA declares a variable and TYPE fixes what it can hold. i = whole numbers, p = packed decimals (money), string = text of any length, d = date (YYYYMMDD), t = time (HHMMSS). The right type keeps calculations, sorting and comparisons correct.',
+    task: 'Grab each floating VALUE and drop it into the variable whose TYPE fits it.',
+    status0: '0 / 5 values assigned', done: '✓ Every value sits in a variable of the right type. Press Next ▶' },
+  { topic: 1, accent: '#34d399', title: 'Work Area & Internal Table', build: buildItab,
+    body: 'A structure type groups fields into one row. A WORK AREA holds exactly one row; an INTERNAL TABLE holds many rows in memory. APPEND copies the work area to the END of the table, and READ TABLE … INDEX n fetches one row back.',
+    task: 'Drop the three city rows into lt_city in order (APPEND adds at the end), then press READ TABLE … INDEX 2.',
+    status0: '0 / 3 rows appended', done: '✓ Rows appended and read back by index. Press Next ▶' },
+
+  /* ---- 2 · Open SQL ---- */
+  { topic: 2, accent: '#34d399', title: 'SELECT → Internal Table → LOOP', build: buildSQL,
     body: 'Open SQL reads database rows into an INTERNAL TABLE (many rows held in memory). LOOP AT then copies one row at a time into a WORK AREA (a single row) so you can process or print it.',
     task: '1. Drop the SELECT statement into line 4 of the program.  2. Drop LOOP AT into line 5 and watch every row flow through the work area.',
     status0: 'Step 1 of 2 — place the SELECT statement', done: '✓ 3 rows read with SELECT, processed one by one with LOOP AT. Press Next ▶' },
-  { accent: '#f472b6', title: 'Your First Report', build: buildReport,
+  { topic: 2, accent: '#34d399', title: 'Filtering with WHERE', build: buildWhere,
+    body: 'WHERE tells the database which rows you want, so only matching rows travel to your program. Operators: = <> > < >= <=, combined with AND / OR. Filtering inside the database is far faster than reading everything and filtering in ABAP.',
+    task: 'Business wants only materials that cost MORE than 100. Drop the right WHERE clause into the SELECT.',
+    status0: 'Pick the right WHERE clause', done: '✓ Only 3 of 5 rows matched and were transferred. Press Next ▶' },
+
+  /* ---- 3 · Program Flow ---- */
+  { topic: 3, accent: '#f472b6', title: 'Your First Report', build: buildReport,
     body: 'A report program (SE38) runs top to bottom. Start with REPORT, declare variables with DATA, assign values, decide with IF … ENDIF and print with WRITE. Order matters!',
     task: 'Put the 6 code lines into the editor in the right order, then press ▶ Execute (F8).',
     status0: '0 / 6 lines placed', done: '✓ Program executed — you just ran your first ABAP report! Press Next ▶' },
-  { accent: '#a78bfa', title: 'Recap: The ABAP Backbone', build: buildRecap,
-    body: 'Domain → Data element → Table field → SELECT into an internal table → LOOP into a work area → WRITE. This chain is the backbone of classic ABAP. In a real system you will use SE11, SE38, SE80 and the debugger to build it.',
-    task: 'Walk around the glowing flow and review each step. Press Restart to run the lab again.',
+
+  /* ---- 4 · Modularization ---- */
+  { topic: 4, accent: '#a78bfa', title: 'Function Modules', build: buildFM,
+    body: "A function module (SE37) is a reusable machine with an interface. The caller sends values with EXPORTING and receives results with IMPORTING — the mirror image of the module's own IMPORTING / EXPORTING parameters, because each side names them from its own point of view.",
+    task: 'Plug 1000 into the INPUT port and lv_tax into the OUTPUT port, then watch the module run.',
+    status0: '0 / 2 ports connected', done: '✓ Z_CALC_TAX returned 180.00 into lv_tax. Press Next ▶' },
+  { topic: 4, accent: '#a78bfa', title: 'Classes & Objects', build: buildClass,
+    body: 'A CLASS (SE24) is a blueprint: attributes hold data, methods hold behaviour. PUBLIC SECTION is what callers may use; PRIVATE SECTION is hidden from them (encapsulation). NEW creates OBJECTS — every instance has its own attribute values.',
+    task: 'Place the 3 class members into the right sections, then press NEW to create two objects.',
+    status0: '0 / 3 members placed', done: '✓ One blueprint, two objects — each with its own balance. Press Next ▶' },
+
+  /* ---- 5 · Tools & Debug ---- */
+  { topic: 5, accent: '#f87171', title: 'Debugging a Bug', build: buildDebug,
+    body: 'The ABAP debugger stops your program at a BREAKPOINT so you can inspect variables. F5 executes one step, F6 steps over a call, F8 runs to the next breakpoint. Typing /h in the command field starts debugging on the fly.',
+    task: 'The report prints 53 but should print 150.  1) Drop the breakpoint on the line that calculates lv_total.  2) Press F8, then F5.  3) Drop in the fixed line.',
+    status0: 'Step 1 — set a breakpoint', done: '✓ Bug found and fixed — Total is 150. Press Next ▶' },
+  { topic: 5, accent: '#60a5fa', title: 'The Transport Landscape', build: buildTransport,
+    body: 'Code is never written directly in production. You develop in DEV, your objects are recorded in a TRANSPORT REQUEST, it is released and imported into QAS for testing, and only after sign-off into PRD (transaction STMS).',
+    task: 'Place the three system labels on the platforms in the right order, then watch the transport request travel.',
+    status0: '0 / 3 systems placed', done: '✓ DEV → QAS → PRD: your change reached production safely. Press Next ▶' },
+
+  { topic: 6, accent: '#a78bfa', title: 'Recap: The ABAP Backbone', build: buildRecap,
+    body: 'Dictionary objects define your data, variables and internal tables hold it, Open SQL moves it, reports process it, function modules and classes make it reusable, and the debugger and transports get it safely to production.',
+    task: 'Walk around the glowing flow and review each step. Press Map ⌂ to revisit any topic.',
     status0: 'Course complete', done: '✓ Course complete — great work!' },
 ];
 let current = null;
 
+function nextLabel(i) {
+  const L = lessons[i];
+  if (L.topic < 0) return 'Start  ▶';
+  if (i === lessons.length - 1) return 'Map  ⌂';
+  return lessons[i + 1].topic !== L.topic ? 'Next topic ▶' : 'Next  ▶';
+}
+function onNext() {
+  const L = lessons[UI.idx];
+  if (L.topic < 0) { goTo(lessons.indexOf(lessonsOf(selectedTopic ?? 0)[0])); return; }
+  if (UI.idx === lessons.length - 1) { goTo(0); return; }
+  goTo(UI.idx + 1);
+}
 function goTo(i) {
   if (i < 0 || i >= lessons.length) return;
   for (const s of [...inputs, mouseState]) if (s.held) { const o = s.held; s.held = null; o.removeFromParent(); disposeTree(o); }
   const old = current;
-  if (old) { const r = old.root; moveTo(r, { scale: 0.001, dur: 0.25, ease: easeInCubic, done: () => { world.remove(r); disposeTree(r); } }); }
+  if (old) { const r = old.root; cancelTweens(r); moveTo(r, { scale: 0.001, dur: 0.25, ease: easeInCubic, done: () => { world.remove(r); disposeTree(r); } }); }
   grabbables = []; slots = []; lessonClickables = []; mouseHover = null;
   const L = lessons[i];
   Object.assign(L, { placed: 0, completed: false, total: undefined, autoComplete: true, update: null });
   L.root = new THREE.Group(); L.root.position.set(0.3, 1.3, -0.1); world.add(L.root);
   L.group = new THREE.Group(); L.group.position.set(-0.3, -1.3, 0.1); L.root.add(L.group);
   current = L;
+  Object.assign(UI, { idx: i, title: L.title, body: L.body, task: L.task, status: L.status0, kind: 'info' });
+  nextBtn.userData.pulse = false;
+  nextBtn.userData.setLabel(nextLabel(i));
+  for (const b of [backBtn, mapBtn]) { b.userData.disabled = i === 0; b.userData.redrawFace(); }
   L.build(L);
   if (L.total === undefined) L.total = slots.length;
   L.root.scale.setScalar(0.001);
   moveTo(L.root, { scale: 1, dur: 0.6, delay: old ? 0.15 : 0, ease: easeOutBack });
-  Object.assign(UI, { idx: i, title: L.title, body: L.body, task: L.task });
-  nextBtn.userData.pulse = false;
-  nextBtn.userData.setLabel(i === lessons.length - 1 ? 'Restart  ↻' : 'Next  ▶');
-  backBtn.userData.disabled = i === 0; backBtn.userData.redrawFace();
-  setStatus(L.status0, 'info');
+  panelFace.userData.redraw();
 }
 function lessonDone(L) {
   if (L !== current || L.completed) return;
-  L.completed = true; setStatus(L.done, 'good'); sfx('done');
+  L.completed = true; doneSet.add(lessons.indexOf(L));
+  setStatus(L.done, 'good'); sfx('done');
   nextBtn.userData.pulse = true;
   const cols = [0x34d399, 0x22d3ee, 0xfbbf24, 0xf472b6, 0xa78bfa];
   for (let k = 0; k < 6; k++) setTimeout(() => burst(world.localToWorld(new V(-0.1 + Math.random() * 0.9, 1.15 + Math.random() * 0.45, -0.15 + Math.random() * 0.25)), cols[k % 5], 55, 0.6), k * 130);
 }
 
-/* ---------- Lesson 0: Mind map ---------- */
+/* ---------- Mind map hub ---------- */
 function buildMindMap(L) {
   const G = L.group; L.autoComplete = false; L.total = 0;
   const C0 = new V(0.27, 1.33, -0.2);
@@ -860,26 +927,36 @@ function buildMindMap(L) {
     ctx.font = `800 ${H * 0.5}px ${FONT}`;
     const gr = ctx.createLinearGradient(0, 0, W, 0); gr.addColorStop(0.2, '#c7d2fe'); gr.addColorStop(0.8, '#67e8f9');
     ctx.fillStyle = gr; ctx.fillText('SAP ABAP', W / 2, H * 0.4);
-    ctx.font = `600 ${H * 0.2}px ${FONT}`; ctx.fillStyle = '#94a3b8'; ctx.fillText('the big picture', W / 2, H * 0.86);
+    ctx.font = `600 ${H * 0.2}px ${FONT}`; ctx.fillStyle = '#94a3b8'; ctx.fillText('pick a branch to learn', W / 2, H * 0.86);
   });
   title.position.set(0, -0.125, 0.03); core.add(title);
 
   const B = [
-    { t: 'ABAP Dictionary', s: 'SE11', items: ['Domain', 'Data element', 'Table / Structure', 'Table type'], col: '#fbbf24', hex: 0xf59e0b,
+    { t: 'ABAP Dictionary', s: 'SE11', items: ['Domain', 'Data element', 'Table / Structure', 'Table type'], hex: 0xf59e0b,
       d: 'The ABAP Dictionary (SE11) is the central metadata store. Domains define technical types, data elements add meaning, and tables, structures and table types are built from them. Activating a table creates it in the database.' },
-    { t: 'Data & Types', s: 'DATA · TYPES', items: ['Elementary: C N I P D T', 'STRING / XSTRING', 'Work area (1 row)', 'Internal table (n rows)'], col: '#22d3ee', hex: 0x06b6d4,
+    { t: 'Data & Types', s: 'DATA · TYPES', items: ['Elementary: C N I P D T', 'STRING / XSTRING', 'Work area (1 row)', 'Internal table (n rows)'], hex: 0x06b6d4,
       d: 'TYPES defines a type, DATA creates a variable. Elementary types include C (text), N (numeric text), I (integer), P (packed decimal), D (date) and T (time). A work area holds one row, an internal table holds many.' },
-    { t: 'Open SQL', s: 'Database access', items: ['SELECT … INTO', 'INSERT / UPDATE', 'MODIFY / DELETE', 'WHERE · ORDER BY'], col: '#34d399', hex: 0x10b981,
+    { t: 'Open SQL', s: 'Database access', items: ['SELECT … INTO', 'INSERT / UPDATE', 'MODIFY / DELETE', 'WHERE · ORDER BY'], hex: 0x10b981,
       d: 'Open SQL is database-independent SQL written inside ABAP. SELECT reads rows into work areas or internal tables; INSERT, UPDATE, MODIFY and DELETE change data. SAP translates it for whatever database is underneath.' },
-    { t: 'Program Flow', s: 'SE38 Reports', items: ['REPORT · WRITE', 'IF / CASE', 'LOOP AT / DO / WHILE', 'Selection screen'], col: '#f472b6', hex: 0xec4899,
+    { t: 'Program Flow', s: 'SE38 Reports', items: ['REPORT · WRITE', 'IF / CASE', 'LOOP AT / DO / WHILE', 'Selection screen'], hex: 0xec4899,
       d: 'Report programs (SE38) run top to bottom. IF and CASE make decisions, LOOP AT, DO and WHILE repeat work, WRITE prints a list, and PARAMETERS / SELECT-OPTIONS build the input screen.' },
-    { t: 'Modularization', s: 'Reuse code', items: ['FORM routines', 'Function modules · SE37', 'Classes · SE24', 'Includes'], col: '#a78bfa', hex: 0x8b5cf6,
+    { t: 'Modularization', s: 'Reuse code', items: ['FORM routines', 'Function modules · SE37', 'Classes · SE24', 'Includes'], hex: 0x8b5cf6,
       d: 'Split logic into reusable units: subroutines (FORM, legacy), function modules (SE37, callable across systems), and classes with methods (SE24, ABAP Objects) — the modern standard.' },
-    { t: 'Tools & Debug', s: 'Workbench', items: ['SE80 Object Navigator', 'Debugger (/h)', 'ST22 dump analysis', 'Transport requests'], col: '#60a5fa', hex: 0x3b82f6,
+    { t: 'Tools & Debug', s: 'Workbench', items: ['SE80 Object Navigator', 'Debugger (/h)', 'ST22 dump analysis', 'Transport requests'], hex: 0x3b82f6,
       d: 'SE80 gives one view of all your objects. Type /h to start the debugger, ST22 explains runtime dumps, and transport requests move your work from development to test to production.' },
-  ];
+  ].map((b, i) => ({ ...b, col: TOPICS[i].col }));
   const angles = [150, 90, 30, -30, -90, -150];
-  const explored = new Set(); const flows = []; const cards = [];
+  const flows = [], cards = [], faces = [];
+  const select = (i, fx) => {
+    selectedTopic = i; const b = B[i], ls = lessonsOf(i);
+    cards.forEach((c, j) => c.userData.selected = j === i);
+    UI.title = b.t;
+    UI.body = b.d + '\n\nTutorials:  ' + ls.map((x, k) => `${k + 1}) ${x.title}`).join('   ');
+    UI.task = `Press Start ▶ below to begin the ${b.t} tutorial${ls.length > 1 ? 's' : ''}.`;
+    nextBtn.userData.pulse = true;
+    setStatus(`Selected: ${b.t} · ${ls.length} hands-on tutorial${ls.length > 1 ? 's' : ''}`, 'good');
+    if (fx) burst(cards[i].getWorldPosition(new V()), b.hex, 40, 0.4);
+  };
   B.forEach((b, i) => {
     const a = angles[i] * Math.PI / 180;
     const p = new V(C0.x + Math.cos(a) * 0.4, C0.y + Math.sin(a) * 0.25, C0.z + 0.05);
@@ -888,28 +965,26 @@ function buildMindMap(L) {
     const card = glassCard(0.23, 0.125, b.hex, 0.02, 0.82); card.position.copy(p); card.rotation.y = -(p.x - C0.x) * 0.6; G.add(card);
     const face = textPlane(0.226, 0.121, (ctx, W, H) => {
       const s = W / 506;
-      rr(ctx, 2, 2, W - 4, H - 4, 18 * s); ctx.globalAlpha = 0.85; ctx.strokeStyle = b.col; ctx.lineWidth = 3 * s; ctx.stroke(); ctx.globalAlpha = 1;
+      const ls = lessonsOf(i), dn = ls.filter(x => doneSet.has(lessons.indexOf(x))).length, all = dn === ls.length;
+      rr(ctx, 2, 2, W - 4, H - 4, 18 * s); ctx.globalAlpha = 0.85; ctx.strokeStyle = all ? '#34d399' : b.col; ctx.lineWidth = 3 * s; ctx.stroke(); ctx.globalAlpha = 1;
       ctx.beginPath(); ctx.arc(30 * s, 38 * s, 8 * s, 0, 7); ctx.fillStyle = b.col; ctx.fill();
       ctx.textBaseline = 'alphabetic';
-      fitFont(ctx, b.t, 800, 34 * s, FONT, W - 70 * s); ctx.fillStyle = '#fff'; ctx.fillText(b.t, 48 * s, 50 * s);
+      fitFont(ctx, b.t, 800, 34 * s, FONT, W - 190 * s); ctx.fillStyle = '#fff'; ctx.fillText(b.t, 48 * s, 50 * s);
       ctx.font = `700 ${20 * s}px ${FONT}`; ctx.fillStyle = b.col; ctx.fillText(b.s, 48 * s, 80 * s);
+      ctx.textAlign = 'right'; ctx.font = `800 ${19 * s}px ${FONT}`; ctx.fillStyle = all ? '#34d399' : '#94a3b8';
+      ctx.fillText(all ? `✓ ${dn}/${ls.length} done` : `${dn}/${ls.length} done`, W - 22 * s, 46 * s); ctx.textAlign = 'left';
       ctx.font = `500 ${22 * s}px ${FONT}`;
       b.items.forEach((it, j) => {
         const yy = (122 + j * 36) * s;
         ctx.beginPath(); ctx.arc(34 * s, yy - 7 * s, 4 * s, 0, 7); ctx.fillStyle = b.col; ctx.fill();
         ctx.fillStyle = '#e2e8f0'; ctx.fillText(it, 48 * s, yy);
       });
-      if (explored.has(i)) { ctx.font = `800 ${22 * s}px ${FONT}`; ctx.fillStyle = '#34d399'; ctx.textAlign = 'right'; ctx.fillText('✓', W - 22 * s, 46 * s); ctx.textAlign = 'left'; }
     }, 2240);
-    face.position.z = 0.0105; card.add(face);
-    Object.assign(card.userData, { clickable: true, w: 0.23, h: 0.125, hoverT: 0, pressT: 0, cool: 0, by: p.y, onClick: () => {
-      explored.add(i); cards.forEach(c => c.userData.selected = false); card.userData.selected = true; face.userData.redraw();
-      UI.title = b.t; UI.body = b.d;
-      burst(card.getWorldPosition(new V()), b.hex, 40, 0.4);
-      if (explored.size === 6) lessonDone(L); else setStatus(`${explored.size} / 6 branches explored`, 'info');
-    } });
+    face.position.z = 0.0105; card.add(face); faces.push(face);
+    Object.assign(card.userData, { clickable: true, w: 0.23, h: 0.125, hoverT: 0, pressT: 0, cool: 0, by: p.y, onClick: () => select(i, true) });
     lessonClickables.push(card); cards.push(card);
   });
+  if (selectedTopic != null) select(selectedTopic, false);
   L.update = (dt, t) => {
     rings.forEach((r, i) => { r.rotation.z += dt * (0.4 + i * 0.25); r.rotation.x += dt * 0.15 * (i - 1); });
     orb.scale.setScalar(1 + Math.sin(t * 2.2) * 0.04);
@@ -1193,23 +1268,483 @@ function buildReport(L) {
   };
 }
 
-/* ---------- Lesson 5: recap ---------- */
+/* ---------- Shared helpers for the newer lessons ---------- */
+function drawEditorFrame(ctx, W, H, css, title, prog) {
+  rr(ctx, 2, 2, W - 4, H - 4, 18); ctx.strokeStyle = css + '99'; ctx.lineWidth = 3; ctx.stroke();
+  rr(ctx, 10, 10, W - 20, 52, 12); ctx.fillStyle = css + '2e'; ctx.fill();
+  ctx.textBaseline = 'middle';
+  ctx.font = `800 22px ${FONT}`; ctx.fillStyle = css; ctx.fillText(title, 26, 37);
+  if (prog) { ctx.font = `600 22px ${MONO}`; ctx.textAlign = 'right'; ctx.fillStyle = '#e2e8f0'; ctx.fillText(prog, W - 26, 37); ctx.textAlign = 'left'; }
+}
+// Converts pixel coordinates on a card face (2000 px per metre) into the card's local position.
+const toLocal = (fw, fh) => (x, y, z = 0.0108) => new V(-fw / 2 + x / 2000, fh / 2 - y / 2000, z);
+function editorCard(G, { pos, w, h, hex, rotY = 0, draw }) {
+  const card = glassCard(w, h, hex); card.position.copy(pos); card.rotation.y = rotY; G.add(card);
+  const face = textPlane(w - 0.01, h - 0.01, draw, 2000); face.position.z = 0.0105; card.add(face);
+  return { card, face, at: toLocal(w - 0.01, h - 0.01) };
+}
+function enable(btn, on = true) { const u = btn.userData; u.disabled = !on; u.pulse = on; u.redrawFace(); }
+function addLessonButton(G, btn, pos) { btn.position.copy(pos); G.add(btn); lessonClickables.push(btn); return btn; }
+function makeOrb(kind, title, key, r = 0.018) {
+  const col = C[kind], g = new THREE.Group();
+  const geo = new THREE.SphereGeometry(r, 48, 24);
+  const body = new THREE.Mesh(geo, new THREE.MeshPhysicalMaterial({ color: col.hex, roughness: 0.15, clearcoat: 1, emissive: col.hex, emissiveIntensity: 0.12 }));
+  body.castShadow = true; g.add(body);
+  const halo = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ color: col.hex, transparent: true, opacity: 0, side: THREE.BackSide,
+    blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false }));
+  halo.scale.setScalar(1.45); g.add(halo);
+  g.add(glowSprite(col.hex, r * 5));
+  Object.assign(g.userData, { grabbable: true, key, kind, title, sub: '', w: 2 * r, h: 2 * r, d: 2 * r, body, halo, hoverT: 0, errT: 0,
+    locked: false, floating: false, fk: 0, phase: Math.random() * 6.28, baseCol: new THREE.Color(col.hex) });
+  return g;
+}
+function makeGear(r, teeth, color) {
+  const s = new THREE.Shape(), ri = r * 0.78, step = Math.PI * 2 / teeth;
+  for (let i = 0; i < teeth; i++) {
+    const a0 = i * step;
+    [[ri, a0], [r, a0 + step * 0.15], [r, a0 + step * 0.45], [ri, a0 + step * 0.6]].forEach(([rad, a], j) => {
+      const x = Math.cos(a) * rad, y = Math.sin(a) * rad;
+      if (i === 0 && j === 0) s.moveTo(x, y); else s.lineTo(x, y);
+    });
+  }
+  s.closePath();
+  const hole = new THREE.Path(); hole.absarc(0, 0, r * 0.25, 0, Math.PI * 2, true); s.holes.push(hole);
+  const geo = new THREE.ExtrudeGeometry(s, { depth: 0.008, bevelEnabled: true, bevelThickness: 0.002, bevelSize: 0.0015, bevelSegments: 2, curveSegments: 6 });
+  geo.center();
+  const m = new THREE.Mesh(geo, new THREE.MeshPhysicalMaterial({ color, metalness: 0.9, roughness: 0.25, clearcoat: 0.6 }));
+  m.castShadow = true; return m;
+}
+
+/* ---------- Data & Types 1: elementary types ---------- */
+function buildTypes(L) {
+  const G = L.group;
+  const hint = { STR: 'free text like a city name belongs in a string.', I: 'whole numbers like a quantity belong in TYPE i.',
+    P: 'amounts with decimals (money) belong in TYPE p DECIMALS 2.', D: 'an 8-digit YYYYMMDD value is a date — TYPE d.', T: 'a 6-digit HHMMSS value is a time — TYPE t.' };
+  const vars = [
+    { n: 'lv_city', t: 'string', key: 'STR', d: 'Text of any length', x: 0.04, y: 1.5 },
+    { n: 'lv_qty', t: 'i', key: 'I', d: 'Integer · whole numbers', x: 0.3, y: 1.5 },
+    { n: 'lv_price', t: 'p DECIMALS 2', key: 'P', d: 'Packed decimal · money', x: 0.56, y: 1.5 },
+    { n: 'lv_date', t: 'd', key: 'D', d: 'Date · YYYYMMDD', x: 0.17, y: 1.32 },
+    { n: 'lv_time', t: 't', key: 'T', d: 'Time · HHMMSS', x: 0.43, y: 1.32 },
+  ];
+  for (const v of vars) {
+    const { card } = editorCard(G, { pos: new V(v.x, v.y, -0.16), w: 0.25, h: 0.15, hex: C.de.hex, rotY: -(v.x - 0.3) * 0.45, draw: (ctx, W, H) => {
+      rr(ctx, 2, 2, W - 4, H - 4, 18); ctx.strokeStyle = 'rgba(34,211,238,0.55)'; ctx.lineWidth = 3; ctx.stroke();
+      ctx.textBaseline = 'middle';
+      const code = `DATA ${v.n} TYPE ${v.t}.`;
+      drawCode(ctx, code, 22, 42, fitFont(ctx, code, 600, 28, MONO, W - 44));
+      ctx.font = `600 21px ${FONT}`; ctx.fillStyle = '#94a3b8'; ctx.fillText(v.d, 22, 88);
+    } });
+    const sl = makeSlot({ w: 0.2, h: 0.05, accepts: v.key, label: 'drop a value', idle: C.itab.css });
+    sl.position.set(0, -0.035, 0.0108); card.add(sl);
+    sl.userData.wrongMsg = o => `✗ ${o.userData.title} doesn't fit ${v.n} (TYPE ${v.t}). Hint: ${hint[o.userData.key]}`;
+  }
+  const vals = [["'Mumbai'", 'STR'], ['42', 'I'], ["'19.99'", 'P'], ["'20261208'", 'D'], ["'093000'", 'T']];
+  const spots = [[0.0, 1.03], [0.2, 1.03], [0.4, 1.03], [0.6, 1.03], [0.3, 1.11]];
+  [3, 0, 4, 1, 2].forEach((vi, k) => addGrabbable(G,
+    makeBlock({ kind: 'itab', code: true, tag: 'VALUE', title: vals[vi][0], key: vals[vi][1], w: 0.17, h: 0.046, d: 0.016 }),
+    new V(spots[k][0], spots[k][1], k === 4 ? 0.21 : 0.24)));
+  caption(G, 'Every variable has a TYPE — the value must fit it', C.de.css, new V(0.3, 1.63, -0.14), 0.7);
+}
+
+/* ---------- Data & Types 2: work area & internal table ---------- */
+function buildItab(L) {
+  const G = L.group; L.autoComplete = false; L.total = 3; L.count = 0; L.order = []; L.read = null; L.hl = 0;
+  const css = C.itab.css;
+  const rowsData = [['Mumbai', '20.7'], ['Delhi', '32.9'], ['Bengaluru', '13.6']];
+  const fmtRow = r => `${r[0].padEnd(10)}${r[1].padStart(5)}`;
+  const code = editorCard(G, { pos: new V(0.02, 1.4, -0.16), w: 0.38, h: 0.34, hex: C.itab.hex, rotY: 0.15, draw: (ctx, W, H) => {
+    drawEditorFrame(ctx, W, H, css, 'SE38 · ABAP EDITOR', 'Z_CITIES');
+    const ls = ['TYPES: BEGIN OF ty_city,', '         name TYPE string,', '         pop  TYPE p DECIMALS 1,', '       END OF ty_city.',
+                'DATA: ls_city TYPE ty_city,', '      lt_city TYPE TABLE OF ty_city.'];
+    for (let k = 0; k < L.count; k++) ls.push('APPEND ls_city TO lt_city.');
+    if (L.read) ls.push('READ TABLE lt_city INTO ls_city INDEX 2.');
+    ls.forEach((t, i) => drawCode(ctx, t, 26, 100 + i * 52, 25));
+  } });
+  const tb = editorCard(G, { pos: new V(0.5, 1.42, -0.16), w: 0.38, h: 0.3, hex: C.itab.hex, rotY: -0.12, draw: (ctx, W, H) => {
+    drawEditorFrame(ctx, W, H, css, 'lt_city · INTERNAL TABLE', `lines = ${L.count}`);
+    ctx.textBaseline = 'middle';
+    spacing(ctx, '3px'); ctx.font = `700 18px ${FONT}`; ctx.fillStyle = '#94a3b8';
+    ctx.fillText('#', 24, 100); ctx.fillText('NAME', 110, 100); ctx.fillText('POP (MILLION)', 470, 100); spacing(ctx, '0px');
+    for (let i = 0; i < 3; i++) { ctx.font = `700 26px ${MONO}`; ctx.fillStyle = L.read && i === 1 ? '#fbbf24' : '#64748b'; ctx.fillText(String(i + 1), 28, 170 + i * 130); }
+  } });
+  const wa = editorCard(G, { pos: new V(0.5, 1.18, -0.12), w: 0.38, h: 0.1, hex: C.itab.hex, rotY: -0.12, draw: (ctx, W, H) => {
+    rr(ctx, 2, 2, W - 4, H - 4, 14); ctx.strokeStyle = css + '99'; ctx.lineWidth = 3; ctx.stroke();
+    ctx.textBaseline = 'middle';
+    ctx.font = `800 26px ${MONO}`; ctx.fillStyle = css; ctx.fillText('ls_city', 24, 45);
+    ctx.font = `600 18px ${FONT}`; ctx.fillStyle = '#94a3b8'; ctx.textAlign = 'right'; ctx.fillText('WORK AREA · exactly 1 row', W - 24, 45); ctx.textAlign = 'left';
+    ctx.font = `700 28px ${MONO}`; ctx.fillStyle = L.read ? '#fff' : '#475569'; ctx.fillText(L.read ? fmtRow(L.read) : '(empty)', 24, 120);
+  } });
+  const slotBlocks = [];
+  for (let i = 0; i < 3; i++) {
+    const sl = makeSlot({ w: 0.3, h: 0.05, accepts: 'ROW', label: `row ${i + 1}`, idle: css });
+    sl.position.copy(tb.at(400, 170 + i * 130)); tb.card.add(sl);
+    sl.userData.canAccept = () => i === L.count ? true : `APPEND always adds at the END of the table — drop it into row ${L.count + 1}.`;
+    sl.userData.onFill = o => {
+      slotBlocks[i] = o; L.count++; L.order.push(o.userData.row);
+      code.face.userData.redraw(); tb.face.userData.redraw();
+      if (L.count === 3) { enable(readBtn); setStatus('✓ 3 rows appended. Now press READ TABLE … INDEX 2.', 'good'); }
+      else setStatus(`✓ APPEND ls_city TO lt_city — ${L.count} / 3 rows`, 'good');
+    };
+  }
+  const readBtn = addLessonButton(G, makeButton('READ TABLE … INDEX 2', 0.3, 0.055, () => {
+    enable(readBtn, false); L.hl = 2.5;
+    const blk = slotBlocks[1];
+    const s = G.worldToLocal(blk.getWorldPosition(new V())), e = G.worldToLocal(wa.card.localToWorld(new V(0, -0.015, 0.025)));
+    const cp = makeBlock({ kind: 'itab', code: true, tag: 'ROW', title: blk.userData.title, w: 0.28, h: 0.045, d: 0.016 });
+    G.add(cp); cp.position.copy(s);
+    flyArc(cp, s, e, { dur: 0.9, lift: new V(0, -0.02, 0.12), scaleTo: 0.9, done: () => {
+      if (L !== current) return;
+      L.read = L.order[1]; wa.face.userData.redraw(); code.face.userData.redraw(); tb.face.userData.redraw();
+      sfx('snap'); burst(wa.card.getWorldPosition(new V()), C.itab.hex, 50, 0.4);
+      moveTo(cp, { scale: 0.001, dur: 0.3, done: () => G.remove(cp) });
+      setTimeout(() => lessonDone(L), 500);
+    } });
+  }, { css: '#34d399' }), new V(0.02, 1.18, -0.12));
+  enable(readBtn, false);
+  rowsData.forEach((r, i) => {
+    const b = makeBlock({ kind: 'itab', code: true, tag: 'ROW', title: fmtRow(r), key: 'ROW', w: 0.28, h: 0.045, d: 0.016 });
+    b.userData.row = r; addGrabbable(G, b, new V([0.0, 0.32, 0.64][i], 1.02, 0.24));
+  });
+  caption(G, 'Work area = 1 row   ·   Internal table = many rows', C.itab.css, new V(0.3, 1.63, -0.14), 0.7);
+  L.update = dt => {
+    if (L.hl > 0 && slotBlocks[1]) { L.hl -= dt; slotBlocks[1].userData.halo.material.opacity = Math.min(0.8, L.hl * 0.6); }
+  };
+}
+
+/* ---------- Open SQL 2: WHERE ---------- */
+function buildWhere(L) {
+  const G = L.group; L.autoComplete = false; L.total = 1; L.res = []; L.sent = 0;
+  const rows = [['M-100', 'Laptop', 999], ['M-200', 'Monitor', 249], ['M-300', 'Keyboard', 49], ['M-400', 'Mouse', 19], ['M-500', 'Chair', 149]];
+  const st = rows.map(() => 'idle');
+  const fmt = r => `${r[0]}  ${r[1].padEnd(9)}${r[2].toFixed(2).padStart(7)}`;
+  const src = editorCard(G, { pos: new V(0.02, 1.38, -0.15), w: 0.4, h: 0.36, hex: 0x3b82f6, rotY: 0.18, draw: (ctx, W, H) => {
+    drawEditorFrame(ctx, W, H, '#60a5fa', 'ZMATERIAL · DATABASE TABLE', '5 rows');
+    ctx.textBaseline = 'middle';
+    spacing(ctx, '3px'); ctx.font = `700 18px ${FONT}`; ctx.fillStyle = '#94a3b8';
+    ctx.fillText('MATNR', 40, 105); ctx.fillText('MAKTX', 210, 105); ctx.textAlign = 'right'; ctx.fillText('PRICE', W - 40, 105); ctx.textAlign = 'left'; spacing(ctx, '0px');
+    rows.forEach((r, i) => {
+      const y = 170 + i * 100, s = st[i];
+      rr(ctx, 20, y - 40, W - 40, 80, 12);
+      ctx.fillStyle = s === 'pass' ? 'rgba(52,211,153,0.22)' : s === 'fail' ? 'rgba(244,63,94,0.14)' : s === 'check' ? 'rgba(251,191,36,0.28)' : (i % 2 ? 'rgba(255,255,255,0.035)' : 'rgba(255,255,255,0.07)');
+      ctx.fill();
+      ctx.font = `700 28px ${MONO}`; ctx.fillStyle = s === 'fail' ? '#64748b' : '#e2e8f0';
+      ctx.fillText(r[0], 40, y); ctx.fillText(r[1], 210, y);
+      ctx.textAlign = 'right'; ctx.fillStyle = s === 'pass' ? '#34d399' : s === 'fail' ? '#f87171' : '#fcd34d'; ctx.fillText(r[2].toFixed(2), W - 40, y); ctx.textAlign = 'left';
+      if (s === 'fail') { ctx.strokeStyle = 'rgba(248,113,113,0.6)'; ctx.lineWidth = 3; ctx.beginPath(); ctx.moveTo(36, y); ctx.lineTo(W - 36, y); ctx.stroke(); }
+    });
+  } });
+  const code = editorCard(G, { pos: new V(0.55, 1.52, -0.17), w: 0.44, h: 0.17, hex: C.code.hex, rotY: -0.12, draw: (ctx, W, H) => {
+    drawEditorFrame(ctx, W, H, C.code.css, 'OPEN SQL', 'Z_EXPENSIVE');
+    drawCode(ctx, 'SELECT * FROM zmaterial', 30, 105, 27);
+    drawCode(ctx, '  INTO TABLE lt_result', 30, 170, 27);
+  } });
+  const res = editorCard(G, { pos: new V(0.58, 1.24, -0.13), w: 0.4, h: 0.22, hex: C.itab.hex, rotY: -0.15, draw: (ctx, W, H) => {
+    drawEditorFrame(ctx, W, H, C.itab.css, 'lt_result · INTERNAL TABLE', `lines = ${L.res.length}`);
+    ctx.textBaseline = 'middle';
+    if (!L.res.length) { ctx.font = `500 24px ${FONT}`; ctx.fillStyle = '#475569'; ctx.fillText('(empty — waiting for SELECT)', 30, 130); }
+    L.res.forEach((r, i) => { ctx.font = `700 28px ${MONO}`; ctx.fillStyle = '#d1fae5'; ctx.fillText(fmt(r), 30, 120 + i * 100); });
+  } });
+  const sl = makeSlot({ w: 0.38, h: 0.04, accepts: 'W', label: 'drop a WHERE clause here', idle: C.code.css });
+  sl.position.copy(code.at(430, 250)); code.card.add(sl);
+  sl.userData.wrongMsg = o => o.userData.key === 'W2'
+    ? '✗ price < 100 returns the CHEAP items (Keyboard, Mouse). We need MORE than 100.'
+    : "✗ matnr = 'M-100' returns one specific material only — not every expensive one.";
+  sl.userData.onFill = () => {
+    setStatus('The database checks every row against WHERE price > 100…', 'info');
+    rows.forEach((r, i) => {
+      tween({ dur: 0.35, delay: 0.3 + i * 0.75, start() { st[i] = 'check'; src.face.userData.redraw(); sfx('tick'); }, done() {
+        if (L !== current) return;
+        const pass = r[2] > 100; st[i] = pass ? 'pass' : 'fail'; src.face.userData.redraw();
+        if (!pass) return;
+        const s = G.worldToLocal(src.card.localToWorld(src.at(390, 170 + i * 100, 0.02)));
+        const e = G.worldToLocal(res.card.localToWorld(res.at(390, 120 + L.sent * 100, 0.02)));
+        L.sent++;
+        const b = makeBlock({ kind: 'itab', code: true, tag: 'ROW', title: fmt(r), w: 0.34, h: 0.035, d: 0.012 });
+        G.add(b); b.position.copy(s); b.scale.setScalar(0.9);
+        flyArc(b, s, e, { dur: 0.8, lift: new V(0, 0.08, 0.1), scaleTo: 0.9, done: () => {
+          if (L !== current) return;
+          L.res.push(r); res.face.userData.redraw(); sfx('snap'); burst(b.getWorldPosition(new V()), C.itab.hex, 30, 0.3);
+          moveTo(b, { scale: 0.001, dur: 0.25, done: () => G.remove(b) });
+          if (L.res.length === 3) setTimeout(() => lessonDone(L), 600);
+        } });
+      } });
+    });
+  };
+  [['WHERE price < 100.', 'W2'], ['WHERE price > 100.', 'W'], ["WHERE matnr = 'M-100'.", 'W3']].forEach(([t, k], j) =>
+    addGrabbable(G, makeBlock({ kind: 'code', code: true, tag: 'FILTER', title: t, key: k, w: 0.27, h: 0.042, d: 0.016 }), new V([0.0, 0.3, 0.6][j], 1.0, 0.24)));
+  caption(G, 'WHERE filters rows inside the database', C.code.css, new V(0.3, 1.68, -0.16), 0.6);
+}
+
+/* ---------- Modularization 1: function module ---------- */
+function buildFM(L) {
+  const G = L.group; L.autoComplete = false; L.total = 2; L.spin = 0; L.run = -1; L.out = [];
+  editorCard(G, { pos: new V(0.3, 1.5, -0.18), w: 0.5, h: 0.2, hex: C.code.hex, draw: (ctx, W, H) => {
+    drawEditorFrame(ctx, W, H, C.code.css, 'CALLER · SE38', 'Z_TAX_DEMO');
+    ['DATA lv_tax TYPE p DECIMALS 2.', "CALL FUNCTION 'Z_CALC_TAX'", '  EXPORTING iv_amount = 1000', '  IMPORTING ev_tax    = lv_tax.', 'WRITE lv_tax.']
+      .forEach((t, i) => drawCode(ctx, t, 30, 100 + i * 56, 27));
+  } });
+  const m = new THREE.Group(); m.position.set(0.3, 1.22, -0.12); G.add(m);
+  const bodyMat = new THREE.MeshPhysicalMaterial({ color: 0x2e1065, metalness: 0.55, roughness: 0.28, clearcoat: 1, clearcoatRoughness: 0.1, emissive: 0x7c3aed, emissiveIntensity: 0.12 });
+  const body = new THREE.Mesh(rbox(0.44, 0.2, 0.12, 0.022), bodyMat); body.castShadow = true; body.receiveShadow = true; m.add(body);
+  const band = new THREE.Mesh(rbox(0.452, 0.006, 0.126, 0.0025, 2), new THREE.MeshBasicMaterial({ color: 0xa78bfa, toneMapped: false }));
+  band.position.y = 0.05; m.add(band);
+  for (const sx of [-1, 1]) {
+    const pipe = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.022, 0.07, 32), new THREE.MeshPhysicalMaterial({ color: 0x64748b, metalness: 0.9, roughness: 0.25 }));
+    pipe.rotation.z = Math.PI / 2; pipe.position.set(sx * 0.25, -0.035, 0); pipe.castShadow = true; m.add(pipe);
+    const ring = new THREE.Mesh(new THREE.TorusGeometry(0.024, 0.004, 12, 48), new THREE.MeshBasicMaterial({ color: sx < 0 ? 0x22d3ee : 0x34d399, toneMapped: false }));
+    ring.rotation.y = Math.PI / 2; ring.position.set(sx * 0.285, -0.035, 0); m.add(ring);
+  }
+  const plate = textPlane(0.4, 0.036, (ctx, W, H) => {
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.font = `800 ${H * 0.5}px ${FONT}`; ctx.fillStyle = '#ddd6fe'; ctx.fillText('FUNCTION MODULE  ·  Z_CALC_TAX  ·  SE37', W / 2, H / 2 + 1);
+  });
+  plate.position.set(0, 0.075, 0.0612); m.add(plate);
+  [[-0.14, 'INPUT · iv_amount', '#22d3ee'], [0.14, 'OUTPUT · ev_tax', '#34d399']].forEach(([x, t, c]) => {
+    const lab = textPlane(0.13, 0.026, (ctx, W, H) => { ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; fitFont(ctx, t, 800, H * 0.6, FONT, W * 0.95); ctx.fillStyle = c; ctx.fillText(t, W / 2, H / 2 + 1); });
+    lab.position.set(x, 0.022, 0.0612); m.add(lab);
+  });
+  const g1 = makeGear(0.034, 12, 0xfbbf24), g2 = makeGear(0.026, 9, 0xe2e8f0);
+  g1.position.set(-0.022, -0.02, 0.068); g2.position.set(0.032, -0.02, 0.068); g2.rotation.z = 0.2; m.add(g1, g2);
+  const inS = makeSlot({ w: 0.12, h: 0.062, accepts: 'IN', label: 'INPUT', idle: C.de.css }); inS.position.set(-0.14, -0.035, 0.0612); m.add(inS);
+  const outS = makeSlot({ w: 0.12, h: 0.062, accepts: 'OUT', label: 'OUTPUT', idle: C.itab.css }); outS.position.set(0.14, -0.035, 0.0612); m.add(outS);
+  inS.userData.wrongMsg = () => '✗ lv_tax RECEIVES the result — plug it into the OUTPUT port (caller: IMPORTING ev_tax = lv_tax).';
+  outS.userData.wrongMsg = () => '✗ 1000 is what we SEND in — plug it into the INPUT port (caller: EXPORTING iv_amount = 1000).';
+  const check = () => {
+    if (L.placed < 2) { setStatus(`✓ ${L.placed} / 2 ports connected`, 'good'); return; }
+    L.run = 0; setStatus('Z_CALC_TAX is running: 1000 × 18 % …', 'info');
+  };
+  inS.userData.onFill = check; outS.userData.onFill = check;
+  const outCard = editorCard(G, { pos: new V(0.84, 1.3, -0.14), w: 0.28, h: 0.16, hex: C.itab.hex, rotY: -0.35, draw: (ctx, W, H) => drawOutput(ctx, W, H, 'Z_TAX_DEMO', L.out) });
+  addGrabbable(G, makeBlock({ kind: 'de', tag: 'EXPORTING', title: '1000', sub: 'iv_amount', key: 'IN', w: 0.12, h: 0.058, d: 0.02 }), new V(0.52, 1.0, 0.22));
+  addGrabbable(G, makeBlock({ kind: 'itab', tag: 'IMPORTING', title: 'lv_tax', sub: '← ev_tax', key: 'OUT', w: 0.12, h: 0.058, d: 0.02 }), new V(0.08, 1.0, 0.22));
+  caption(G, 'A function module is a reusable machine with an interface', C.table.css, new V(0.3, 1.66, -0.17), 0.7);
+  L.update = (dt, t) => {
+    const target = L.run >= 0 && L.run < 2.4 ? 1 : 0.08;
+    L.spin += (target - L.spin) * Math.min(1, dt * 3);
+    g1.rotation.z += dt * L.spin * 4; g2.rotation.z -= dt * L.spin * 4 * 12 / 9;
+    bodyMat.emissiveIntensity = 0.12 + L.spin * 0.35 * (0.6 + 0.4 * Math.sin(t * 12));
+    if (L.run < 0) return;
+    const prev = L.run; L.run += dt;
+    if (prev < 1.6 && L.run >= 1.6) {
+      const s = G.worldToLocal(m.localToWorld(new V(0.3, -0.035, 0)));
+      const e = G.worldToLocal(outCard.card.localToWorld(new V(0, -0.02, 0.03)));
+      const b = makeBlock({ kind: 'itab', tag: 'ev_tax', title: '180.00', sub: '18 % of 1000', w: 0.12, h: 0.05, d: 0.018 });
+      G.add(b); b.position.copy(s); b.scale.setScalar(0.3);
+      burst(m.localToWorld(new V(0.29, -0.035, 0)), C.itab.hex, 40, 0.4); sfx('snap');
+      flyArc(b, s, e, { dur: 0.9, lift: new V(0, 0.12, 0.08), scaleTo: 1, done: () => {
+        if (L !== current) return;
+        L.out = ['Tax: 180.00']; outCard.face.userData.redraw(); sfx('tick');
+        moveTo(b, { scale: 0.001, dur: 0.3, done: () => G.remove(b) });
+        setTimeout(() => lessonDone(L), 500);
+      } });
+    }
+  };
+}
+
+/* ---------- Modularization 2: classes & objects ---------- */
+function buildClass(L) {
+  const G = L.group; L.autoComplete = false; L.total = 3; L.objs = [];
+  const css = C.table.css;
+  const bp = editorCard(G, { pos: new V(0.22, 1.4, -0.16), w: 0.52, h: 0.36, hex: C.table.hex, draw: (ctx, W, H) => {
+    ctx.save(); rr(ctx, 2, 2, W - 4, H - 4, 18); ctx.clip();
+    ctx.fillStyle = 'rgba(30,58,138,0.35)'; ctx.fillRect(0, 0, W, H);
+    ctx.strokeStyle = 'rgba(147,197,253,0.12)'; ctx.lineWidth = 1;
+    for (let x = 0; x < W; x += 40) { ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, H); ctx.stroke(); }
+    for (let y = 0; y < H; y += 40) { ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(W, y); ctx.stroke(); }
+    ctx.restore();
+    drawEditorFrame(ctx, W, H, css, 'SE24 · CLASS BUILDER', 'BLUEPRINT');
+    drawCode(ctx, 'CLASS zcl_account DEFINITION.', 30, 110, 27);
+    drawCode(ctx, '  PUBLIC SECTION.', 30, 168, 27);
+    drawCode(ctx, '  PRIVATE SECTION.', 30, 410, 27);
+    drawCode(ctx, 'ENDCLASS.', 30, 568, 27);
+    ctx.font = `600 20px ${FONT}`; ctx.fillStyle = '#93c5fd'; ctx.textAlign = 'right';
+    ctx.fillText('attributes = data  ·  methods = behaviour', W - 30, 640); ctx.textAlign = 'left';
+  } });
+  [[235, 'PUB', 'public member'], [325, 'PUB', 'public member'], [485, 'PRIV', 'private member']].forEach(([py, key, label]) => {
+    const sl = makeSlot({ w: 0.42, h: 0.04, accepts: key, label, idle: key === 'PUB' ? C.itab.css : C.code.css });
+    sl.position.copy(bp.at(540, py)); bp.card.add(sl);
+    sl.userData.wrongMsg = () => key === 'PUB'
+      ? "✗ Keep mv_balance PRIVATE — only the class's own methods may change it (encapsulation)."
+      : '✗ Callers need this method — methods for the outside world go in the PUBLIC SECTION.';
+    sl.userData.onFill = () => { if (L.placed === 3) { enable(newBtn); setStatus('✓ Blueprint complete. Press NEW to create two objects.', 'good'); } };
+  });
+  [['METHOD', 'METHODS deposit IMPORTING iv_amt TYPE p.', 'PUB'], ['ATTRIBUTE', 'DATA mv_balance TYPE p.', 'PRIV'], ['METHOD', 'METHODS get_balance RETURNING VALUE(rv) TYPE p.', 'PUB']]
+    .forEach(([tag, title, key], k) => addGrabbable(G, makeBlock({ kind: 'table', code: true, tag, title, key, w: 0.4, h: 0.038, d: 0.016 }),
+      new V([0.02, 0.62, 0.32][k], [1.0, 1.0, 1.08][k], [0.24, 0.24, 0.21][k])));
+  const newBtn = addLessonButton(G, makeButton('NEW zcl_account( )  ×2', 0.28, 0.055, () => {
+    enable(newBtn, false); sfx('snap');
+    [[500, 1.47], [1200, 1.25]].forEach(([bal, y], k) => {
+      const og = new THREE.Group(); G.add(og);
+      const crystal = new THREE.Mesh(new THREE.IcosahedronGeometry(0.04, 0), new THREE.MeshPhysicalMaterial({
+        color: 0xc4b5fd, metalness: 0.1, roughness: 0.08, clearcoat: 1, iridescence: 1, iridescenceIOR: 1.5, emissive: 0x7c3aed, emissiveIntensity: 0.35, flatShading: true }));
+      crystal.castShadow = true; og.add(crystal); og.add(glowSprite(0xa78bfa, 0.2));
+      const lab = textPlane(0.22, 0.07, (ctx, W, H) => {
+        rr(ctx, 2, 2, W - 4, H - 4, 16); ctx.fillStyle = 'rgba(15,23,42,0.85)'; ctx.fill(); ctx.strokeStyle = css; ctx.lineWidth = 3; ctx.stroke();
+        ctx.textBaseline = 'middle'; ctx.font = `800 30px ${MONO}`; ctx.fillStyle = '#fff'; ctx.fillText(`lo_acc${k + 1}`, 24, 42);
+        ctx.font = `600 22px ${MONO}`; ctx.fillStyle = '#c4b5fd'; ctx.fillText(`mv_balance = ${bal.toFixed(2)}`, 24, 100);
+      });
+      lab.position.set(0, -0.085, 0); og.add(lab);
+      const s = new V(0.22, 1.4, -0.12), e = new V(0.74, y, -0.1);
+      og.position.copy(s); og.scale.setScalar(0.001);
+      tween({ dur: 0.01, delay: 0.25 + k * 0.6, done: () => {
+        if (L !== current) return;
+        G.add(glowTube(new THREE.CatmullRomCurve3([s.clone(), s.clone().lerp(e, 0.5).add(new V(0, 0.04, 0.12)), e.clone()]), 0xa78bfa, 0.0015));
+        og.scale.setScalar(0.1);
+        flyArc(og, s, e, { dur: 0.9, lift: new V(0, 0.04, 0.12), scaleTo: 1, done: () => {
+          if (L !== current) return;
+          burst(og.getWorldPosition(new V()), C.table.hex, 50, 0.4); sfx('tick'); L.objs.push(crystal);
+          if (L.objs.length === 2) setTimeout(() => lessonDone(L), 500);
+        } });
+      } });
+    });
+  }, { css: '#a78bfa' }), new V(0.22, 1.17, -0.12));
+  enable(newBtn, false);
+  caption(G, 'One CLASS (blueprint)  →  many OBJECTS (instances)', css, new V(0.3, 1.64, -0.15), 0.7);
+  L.update = dt => L.objs.forEach(c => { c.rotation.y += dt; c.rotation.x += dt * 0.5; });
+}
+
+/* ---------- Tools & Debug 1: debugger ---------- */
+function buildDebug(L) {
+  const G = L.group; L.autoComplete = false; L.total = 0; L.stop = -1; L.fixed = false; L.vars = null; L.changed = null;
+  L.out = ['Total: 53', '(expected 150)'];
+  const css = '#f87171';
+  const lines = () => ['DATA: lv_price TYPE i VALUE 50,', '      lv_qty   TYPE i VALUE 3,', '      lv_total TYPE i.',
+    L.fixed ? 'lv_total = lv_price * lv_qty.' : 'lv_total = lv_price + lv_qty.', "WRITE: / 'Total:', lv_total."];
+  const ed = editorCard(G, { pos: new V(0.22, 1.42, -0.16), w: 0.52, h: 0.3, hex: 0xef4444, draw: (ctx, W, H) => {
+    drawEditorFrame(ctx, W, H, css, 'SE38 · ABAP DEBUGGER', 'Z_TOTAL');
+    lines().forEach((t, i) => {
+      const y = 130 + i * 92;
+      if (L.stop === i) {
+        rr(ctx, 80, y - 38, W - 100, 76, 10); ctx.fillStyle = 'rgba(251,191,36,0.22)'; ctx.fill(); ctx.strokeStyle = '#fbbf24'; ctx.lineWidth = 2; ctx.stroke();
+        ctx.fillStyle = '#fbbf24'; ctx.beginPath(); ctx.moveTo(86, y - 14); ctx.lineTo(106, y); ctx.lineTo(86, y + 14); ctx.fill();
+      }
+      ctx.textBaseline = 'middle'; ctx.font = `500 24px ${MONO}`; ctx.fillStyle = '#64748b'; ctx.fillText(String(i + 1), 120, y);
+      drawCode(ctx, t, 160, y, 27);
+    });
+  } });
+  const vars = editorCard(G, { pos: new V(0.78, 1.45, -0.13), w: 0.3, h: 0.2, hex: 0xf59e0b, rotY: -0.35, draw: (ctx, W, H) => {
+    drawEditorFrame(ctx, W, H, '#fbbf24', 'VARIABLES', L.stop >= 0 ? 'paused' : '');
+    ctx.textBaseline = 'middle';
+    ['lv_price', 'lv_qty', 'lv_total'].forEach((n, i) => {
+      const y = 120 + i * 80, v = L.vars ? L.vars[n] : null;
+      ctx.font = `700 28px ${MONO}`; ctx.fillStyle = '#7dd3fc'; ctx.fillText(n, 30, y);
+      ctx.textAlign = 'right';
+      ctx.fillStyle = v == null ? '#475569' : n === 'lv_total' && L.changed === 'bad' ? '#f87171' : n === 'lv_total' && L.changed === 'good' ? '#34d399' : '#fff';
+      ctx.fillText(v == null ? '—' : String(v), W - 30, y); ctx.textAlign = 'left';
+    });
+  } });
+  const out = editorCard(G, { pos: new V(0.78, 1.22, -0.11), w: 0.3, h: 0.16, hex: C.itab.hex, rotY: -0.35, draw: (ctx, W, H) => drawOutput(ctx, W, H, 'Z_TOTAL', L.out) });
+  const redrawAll = () => { ed.face.userData.redraw(); vars.face.userData.redraw(); out.face.userData.redraw(); };
+  const gut = [];
+  const orbLabel = caption(G, 'grab me: BREAKPOINT', css, new V(0.1, 1.03, 0.2), 0.24);
+  for (let i = 0; i < 5; i++) {
+    const sl = makeSlot({ w: 0.032, h: 0.032, accepts: i === 3 ? 'BP' : 'BPX', label: '', idle: css });
+    sl.position.copy(ed.at(42, 130 + i * 92)); ed.card.add(sl); gut.push(sl);
+    sl.userData.wrongMsg = () => `✗ Line ${i + 1} doesn't calculate lv_total. Put the breakpoint on the line that assigns lv_total.`;
+  }
+  gut[3].userData.onFill = () => {
+    gut.forEach(g => { if (g !== gut[3]) { g.userData.filled = true; g.visible = false; } });
+    orbLabel.visible = false; enable(f8);
+    setStatus('Step 2 — press F8 to run the program until it stops at the breakpoint.', 'info');
+  };
+  addGrabbable(G, makeOrb('bp', 'The breakpoint', 'BP', 0.016), new V(0.1, 1.075, 0.2), 0);
+  const f8 = addLessonButton(G, makeButton('F8  Execute', 0.17, 0.055, () => {
+    enable(f8, false); L.stop = 3; L.vars = { lv_price: 50, lv_qty: 3, lv_total: 0 }; L.changed = null; L.out = [];
+    redrawAll(); sfx('tick'); enable(f5);
+    setStatus('⏸ Stopped at line 4. lv_total is still 0. Press F5 to execute just this line.', 'warn');
+  }, { css: '#34d399' }), new V(0.06, 1.21, -0.13));
+  const f5 = addLessonButton(G, makeButton('F5  Single step', 0.17, 0.055, () => {
+    enable(f5, false); L.stop = 4; L.vars.lv_total = 53; L.changed = 'bad';
+    redrawAll(); sfx('error');
+    setStatus('lv_total = 53 ✗ — line 4 ADDS (+) instead of multiplying (*). Step 3 — drop the fixed line onto line 4.', 'bad');
+    const fs = makeSlot({ w: 0.34, h: 0.042, accepts: 'FIX', label: 'drop the fixed line here', idle: C.itab.css });
+    fs.position.copy(ed.at(500, 130 + 3 * 92, 0.012)); ed.card.add(fs);
+    fs.userData.onFill = () => {
+      L.fixed = true; L.stop = -1; L.vars.lv_total = 150; L.changed = 'good'; L.out = ['Total: 150', '✓ correct'];
+      redrawAll(); setStatus('Re-running Z_TOTAL…  Total: 150 ✓', 'good'); setTimeout(() => lessonDone(L), 700);
+    };
+    const fb = makeBlock({ kind: 'itab', code: true, tag: 'FIX', title: 'lv_total = lv_price * lv_qty.', key: 'FIX', w: 0.34, h: 0.04, d: 0.016 });
+    addGrabbable(G, fb, new V(0.45, 1.06, 0.22));
+  }, { css: '#fbbf24' }), new V(0.3, 1.21, -0.13));
+  enable(f8, false); enable(f5, false);
+  caption(G, 'Breakpoint → run → inspect variables → fix', css, new V(0.3, 1.63, -0.15), 0.6);
+}
+
+/* ---------- Tools & Debug 2: transport landscape ---------- */
+function buildTransport(L) {
+  const G = L.group; L.autoComplete = false; L.total = 3;
+  const sys = [['DEV', 0.0], ['QAS', 0.3], ['PRD', 0.6]];
+  const metal = new THREE.MeshPhysicalMaterial({ color: 0x1e293b, metalness: 0.8, roughness: 0.3, clearcoat: 0.6 });
+  const plats = sys.map(([k, x], i) => {
+    const p = new THREE.Group(); p.position.set(x, 1.08, -0.14); G.add(p);
+    const base = new THREE.Mesh(new THREE.CylinderGeometry(0.1, 0.11, 0.02, 64), metal); base.receiveShadow = base.castShadow = true; p.add(base);
+    const ring = new THREE.Mesh(new THREE.TorusGeometry(0.105, 0.003, 12, 96), new THREE.MeshBasicMaterial({ color: 0x60a5fa, toneMapped: false }));
+    ring.rotation.x = Math.PI / 2; ring.position.y = 0.011; p.add(ring);
+    const leds = [];
+    for (let s = 0; s < 3; s++) {
+      const u = new THREE.Mesh(rbox(0.1, 0.034, 0.08, 0.006), metal); u.position.y = 0.032 + s * 0.038; u.castShadow = true; p.add(u);
+      const led = new THREE.Mesh(rbox(0.06, 0.004, 0.003, 0.0015, 2), new THREE.MeshBasicMaterial({ color: 0x38bdf8, toneMapped: false }));
+      led.position.set(-0.01, u.position.y, 0.041); p.add(led); leds.push(led);
+      const dot = new THREE.Mesh(new THREE.SphereGeometry(0.003, 12, 8), new THREE.MeshBasicMaterial({ color: 0x34d399, toneMapped: false }));
+      dot.position.set(0.035, u.position.y, 0.041); p.add(dot);
+    }
+    const gs = glowSprite(0x3b82f6, 0.35); gs.position.y = 0.01; p.add(gs);
+    const card = glassCard(0.2, 0.085, 0x3b82f6); card.position.set(x, 1.29, -0.12); G.add(card);
+    const sl = makeSlot({ w: 0.18, h: 0.066, accepts: k, label: `system ${i + 1}`, idle: '#60a5fa' }); sl.position.set(0, 0, 0.0108); card.add(sl);
+    sl.userData.wrongMsg = () => '✗ Order matters: changes are built in DEV, tested in QAS and only then imported into PRD.';
+    sl.userData.onFill = () => { ring.material.color.set(0x34d399); if (L.placed === 3) startTransport(); };
+    return { ring, leds };
+  });
+  const arcs = [0, 1].map(i => { const x = sys[i][1]; return new THREE.CatmullRomCurve3([new V(x, 1.38, -0.13), new V(x + 0.15, 1.46, -0.11), new V(x + 0.3, 1.38, -0.13)]); });
+  const flows = arcs.map(c => { G.add(glowTube(c, 0x60a5fa, 0.0018)); const f = flowDots(c, 6, 0x93c5fd, 0.01, 0.25); G.add(f); return f; });
+  function startTransport() {
+    setStatus('Transport request DEVK900123 released from DEV…', 'info');
+    plats[0].leds.forEach(l => l.material.color.set(0x34d399));
+    const tr = new THREE.Group(); G.add(tr);
+    const box = new THREE.Mesh(rbox(0.07, 0.05, 0.05, 0.008), new THREE.MeshPhysicalMaterial({ color: 0xf59e0b, metalness: 0.3, roughness: 0.3, clearcoat: 1, emissive: 0xf59e0b, emissiveIntensity: 0.3 }));
+    box.castShadow = true; tr.add(box);
+    const lab = textPlane(0.066, 0.046, (ctx, W, H) => {
+      ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      ctx.font = `800 ${H * 0.3}px ${FONT}`; ctx.fillStyle = '#1f1300'; ctx.fillText('TR', W / 2, H * 0.32);
+      ctx.font = `700 ${H * 0.17}px ${MONO}`; ctx.fillText('DEVK900123', W / 2, H * 0.7);
+    }, 3000);
+    lab.position.z = 0.0256; tr.add(lab); tr.add(glowSprite(0xfbbf24, 0.2));
+    tr.position.set(0, 1.38, -0.13); tr.scale.setScalar(0.001);
+    moveTo(tr, { scale: 1, dur: 0.5, ease: easeOutBack });
+    [['Imported into QAS — testers check the change…', 1], ['Imported into PRD — live for all users!', 2]].forEach(([text, idx], j) => {
+      tween({ dur: 1.4, delay: 0.9 + j * 2.0, ease: easeInOutCubic, update(k) { arcs[j].getPointAt(k, tr.position); }, done() {
+        if (L !== current) return;
+        burst(tr.getWorldPosition(new V()), j ? 0x34d399 : 0x60a5fa, 60, 0.5); sfx('snap'); setStatus(text, j ? 'good' : 'info');
+        plats[idx].leds.forEach(l => l.material.color.set(0x34d399));
+        if (j === 1) setTimeout(() => lessonDone(L), 700);
+      } });
+    });
+  }
+  [['QAS', 'Quality · test'], ['PRD', 'Production · live'], ['DEV', 'Development · build']].forEach(([k, d], j) =>
+    addGrabbable(G, makeBlock({ kind: 'sys', title: k, sub: d, key: k, w: 0.17, h: 0.062 }), new V([0.02, 0.3, 0.58][j], 0.98, 0.24)));
+  caption(G, 'SAP system landscape · transports via STMS', '#60a5fa', new V(0.3, 1.56, -0.14), 0.6);
+  L.update = (dt, t) => flows.forEach(f => f.userData.tick(t));
+}
+
+/* ---------- Recap ---------- */
 function buildRecap(L) {
   const G = L.group; L.autoComplete = false; L.total = 0;
-  const nodes = [['domain', 'Domain', 'type · length'], ['de', 'Data Element', 'meaning · labels'], ['table', 'Table Field', 'SE11 table'],
-                 ['code', 'SELECT', 'Open SQL'], ['itab', 'Internal Table', 'rows in memory'], ['itab', 'Work Area', 'LOOP AT … INTO'], ['code', 'WRITE', 'list output']];
+  const nodes = [['domain', 'Domain', 'type · length'], ['de', 'Data Element', 'meaning'], ['table', 'Table', 'SE11'],
+                 ['itab', 'Variables', 'DATA · TYPE'], ['code', 'SELECT', 'WHERE · INTO'], ['itab', 'Internal Table', 'APPEND · LOOP'],
+                 ['code', 'Report', 'IF · WRITE'], ['table', 'FM / Class', 'reuse'], ['sys', 'Transport', 'DEV→QAS→PRD']];
   const pts = [], blocks = [];
   nodes.forEach((n, i) => {
     const a = i / (nodes.length - 1);
     const p = new V(-0.17 + a * 1.0, 1.33 + Math.sin(a * Math.PI * 2) * 0.07, -0.16 - Math.sin(a * Math.PI) * 0.12);
-    const b = makeBlock({ kind: n[0], title: n[1], sub: n[2], w: 0.15, h: 0.062, d: 0.022, tag: `STEP ${i + 1}` });
+    const b = makeBlock({ kind: n[0], title: n[1], sub: n[2], w: 0.115, h: 0.06, d: 0.02, tag: `STEP ${i + 1}` });
     b.position.copy(p); b.rotation.y = -(p.x - 0.33) * 0.5; b.scale.setScalar(0.001); G.add(b);
-    moveTo(b, { scale: 1, delay: 0.25 + i * 0.12, dur: 0.5, ease: easeOutBack });
+    moveTo(b, { scale: 1, delay: 0.25 + i * 0.1, dur: 0.5, ease: easeOutBack });
     b.userData.by = p.y; blocks.push(b); pts.push(p.clone().add(new V(0, 0, -0.025)));
   });
   const curve = new THREE.CatmullRomCurve3(pts);
   G.add(glowTube(curve, 0xa78bfa, 0.003));
-  const flow = flowDots(curve, 70, 0xc4b5fd, 0.014, 0.08); G.add(flow);
+  const flow = flowDots(curve, 80, 0xc4b5fd, 0.014, 0.07); G.add(flow);
   const title = textPlane(0.8, 0.09, (ctx, W, H) => {
     ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
     ctx.font = `800 ${H * 0.5}px ${FONT}`;
@@ -1227,6 +1762,45 @@ function buildRecap(L) {
 ---------------------------------------------------------------- */
 const btnAR = document.getElementById('btnAR'), btnVR = document.getElementById('btnVR'), msg = document.getElementById('msg'), hud = document.getElementById('hud');
 let recenterIn = 0, xrMode = null;
+/* Recenter countdown: gives the user 5 seconds to turn and look where the lesson should appear. */
+const RECENTER_DELAY = 5;
+let recenterTimer = 0, recenterShown = -1;
+scene.add(camera);   // lets the countdown follow the user's head
+const countdown = textPlane(0.24, 0.1, () => {}, 2400);
+countdown.material.depthTest = false; countdown.renderOrder = 999;
+countdown.position.set(0, -0.04, -0.6); countdown.visible = false; camera.add(countdown);
+function drawCountdown(n) {
+  countdown.userData.redraw((ctx, W, H) => {
+    rr(ctx, 4, 4, W - 8, H - 8, H * 0.3);
+    ctx.fillStyle = 'rgba(15,23,42,0.88)'; ctx.fill();
+    ctx.lineWidth = 5; ctx.strokeStyle = '#22d3ee'; ctx.stroke();
+    // progress ring
+    const cx = H * 0.5 + 10, cy = H / 2, r = H * 0.32;
+    ctx.beginPath(); ctx.arc(cx, cy, r, 0, Math.PI * 2); ctx.strokeStyle = 'rgba(34,211,238,0.2)'; ctx.lineWidth = 10; ctx.stroke();
+    ctx.beginPath(); ctx.arc(cx, cy, r, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * (n / RECENTER_DELAY)); ctx.strokeStyle = '#22d3ee'; ctx.stroke();
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.font = `800 ${H * 0.36}px ${FONT}`; ctx.fillStyle = '#fff'; ctx.fillText(String(n), cx, cy + 2);
+    ctx.textAlign = 'left';
+    ctx.font = `800 ${H * 0.17}px ${FONT}`; ctx.fillStyle = '#67e8f9'; ctx.fillText('Recentering…', H + 20, H * 0.36);
+    ctx.font = `600 ${H * 0.13}px ${FONT}`; ctx.fillStyle = '#cbd5e1'; ctx.fillText('Look where you want the lesson', H + 20, H * 0.64);
+  });
+}
+function startRecenterCountdown() {
+  recenterTimer = RECENTER_DELAY; recenterShown = -1; countdown.visible = true;
+  setStatus(`Recentering in ${RECENTER_DELAY} s — turn and look where you want the lesson.`, 'info');
+}
+function updateRecenterCountdown(dt) {
+  if (recenterTimer <= 0) return;
+  if (!renderer.xr.isPresenting) { recenterTimer = 0; countdown.visible = false; return; }
+  recenterTimer -= dt;
+  const n = Math.ceil(recenterTimer);
+  if (recenterTimer <= 0) {
+    countdown.visible = false; recenter(); sfx('snap');
+    setStatus('✓ Recentered in front of you.', 'good');
+    return;
+  }
+  if (n !== recenterShown) { recenterShown = n; drawCountdown(n); sfx('tick'); }
+}
 msg.textContent = '';
 if (!window.isSecureContext) {
   msg.textContent = 'This page must be opened over https:// for WebXR to work.';
@@ -1283,6 +1857,7 @@ const clock = new THREE.Clock();
 renderer.setAnimationLoop(() => {
   const dt = Math.min(clock.getDelta(), 0.05), t = clock.elapsedTime;
   if (renderer.xr.isPresenting && recenterIn > 0 && --recenterIn === 0) recenter();
+  updateRecenterCountdown(dt);
   if (!renderer.xr.isPresenting) controls.update();
   updateTweens(dt);
   updateInputs();
